@@ -42,48 +42,56 @@ export default class FireflyService {
         return categories;
     }
 
-    async setCategory(transactionId, transactions, categoryId) {
+    async getTransaction(transactionId) {
+        const response = await fetch(`${this.#BASE_URL}/api/v1/transactions/${transactionId}`, {
+            headers: {
+                Authorization: `Bearer ${this.#PERSONAL_TOKEN}`,
+                Accept: "application/json",
+            },
+        });
+        if (!response.ok) {
+            const errorText = await response.text();
+            debug("Error in getTransaction, response not ok", response.status, errorText);
+            throw new FireflyException(response.status, response, errorText);
+        }
+        const json = await response.json();
+        return json.data.attributes.transactions; // array of splits, tags = string[]
+    }
+    async setCategory(transactionId, _webhookTransactions, categoryId) {
         const tag = getConfigVariable("FIREFLY_TAG", "AI categorized");
         debug("FireflyService.setCategory called for transactionId:", transactionId, "with categoryId:", categoryId);
-
+    
+        // Use live state, not the stale webhook snapshot
+        const currentSplits = await this.getTransaction(transactionId);
+    
         const body = {
             apply_rules: true,
             fire_webhooks: true,
-            transactions: [],
-        };
-
-        transactions.forEach(transaction => {
-            let tags = transaction.tags;
-            if (!tags) {
-                tags = [];
-            }
-            tags.push(tag);
-
-            body.transactions.push({
-                transaction_journal_id: transaction.transaction_journal_id,
+            transactions: currentSplits.map(split => ({
+                transaction_journal_id: split.transaction_journal_id,
                 category_id: categoryId,
-                tags: tags,
-            });
-        });
-
+                tags: [...new Set([...(split.tags ?? []), tag])],
+            })),
+        };
+    
         debug("setCategory request body:", body);
-
+    
         const response = await fetch(`${this.#BASE_URL}/api/v1/transactions/${transactionId}`, {
             method: "PUT",
             headers: {
                 Authorization: `Bearer ${this.#PERSONAL_TOKEN}`,
-                Accept: `application/json`,
+                Accept: "application/json",
                 "Content-Type": "application/json",
             },
-            body: JSON.stringify(body)
+            body: JSON.stringify(body),
         });
-
+    
         if (!response.ok) {
             const errorText = await response.text();
             debug("Error in setCategory, response not ok", response.status, errorText);
             throw new FireflyException(response.status, response, errorText);
         }
-
+    
         const jsonData = await response.json();
         debug("setCategory response data:", jsonData);
         console.info("Transaction updated");
