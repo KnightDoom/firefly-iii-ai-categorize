@@ -1,0 +1,605 @@
+body,
+.content-wrapper,
+.main-footer {
+    font-family: 'Roboto', 'Source Sans Pro', sans-serif;
+}
+
+/* Job table */
+#job-table tbody tr {
+    cursor: pointer;
+}
+
+.job-detail-row {
+    background-color: #f9fafc !important;
+    cursor: default;
+}
+
+.job-detail-row td {
+    border-top: none !important;
+    padding: 0 !important;
+}
+
+.detail-inner {
+    padding: 14px 16px 14px 38px;
+    border-bottom: 1px solid #f4f4f5;
+}
+
+pre.detail-pre {
+    font-size: 11px;
+    max-height: 180px;
+    overflow-y: auto;
+    background: #f4f4f5;
+    border: none;
+}
+
+/* Category chips */
+.cat-chip {
+    display: inline-block;
+    padding: 4px 10px;
+    margin: 3px 4px 3px 0;
+    background: #f9fafc;
+    border: 1px solid #d2d6de;
+    border-radius: 3px;
+    font-size: 13px;
+}
+
+.cat-chip .cat-notes {
+    color: #848484;
+    font-size: 12px;
+}
+
+/* Transfer category chip — distinct from the default grey chip */
+.cat-chip-transfer {
+    background: #c5dcf0;
+    border-color: #9cc4e4;
+}
+
+.cat-chip-transfer .fa {
+    color: #1b5a8c;
+}
+
+/* Selected transaction row */
+#txn-tbody tr.selected td {
+    background-color: #d9edf7 !important;
+}
+
+/* Tighten info boxes slightly */
+.info-box {
+    min-height: 70px;
+}
+
+.info-box .info-box-icon {
+    height: 70px;
+    line-height: 70px;
+    width: 70px;
+    font-size: 28px;
+}
+
+.info-box .info-box-content {
+    padding: 10px 14px;
+    margin-left: 70px;
+}
+
+.info-box .info-box-number {
+    font-size: 20px;
+    font-weight: 700;
+}
+
+/* Sidebar collapse persistence */
+.sidebar-toggle {
+    cursor: pointer;
+}
+
+/* Batch status inline text */
+#batch-status {
+    font-size: 13px;
+    color: #848484;
+}
+
+/* Connection dot in navbar */
+#conn-dot {
+    font-size: 10px;
+    vertical-align: middle;
+}
+
+/* ── Review page ─────────────────────────────────────────────────────── */
+
+/* Reduce box spacing inside the review tab so the two boxes sit closer. */
+#tab-review .box {
+    margin-bottom: 8px;
+}
+
+#review-action-bar {
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid #f4f4f4;
+}
+
+.review-section-header {
+    margin: 0 0 8px;
+    font-size: 13px;
+}
+
+.review-section-heading {
+    margin: 0 0 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #eee;
+    font-size: 15px;
+    font-weight: 600;
+    color: #555;
+}
+
+.review-section-heading small {
+    font-weight: 400;
+    color: #999;
+    margin-left: 8px;
+}
+
+.review-groups-grid {
+    column-count: 2;
+    column-gap: 14px;
+}
+
+.review-groups-grid .review-group {
+    break-inside: avoid;
+    margin-bottom: 10px;
+}
+
+.review-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px !important;
+}
+
+.review-group-title {
+    font-size: 13px;
+    font-weight: 600;
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.review-group-body {
+    padding: 8px 10px !important;
+}
+
+.review-skip-btn {
+    flex-shrink: 0;
+    margin-left: 6px;
+    padding: 1px 5px;
+    line-height: 1.4;
+}
+
+@media (max-width: 767px) {
+    .review-groups-grid {
+        column-count: 1;
+    }
+}
+
+body.dark-mode #review-action-bar {
+    border-bottom-color: #353c42;
+}
+
+/* Select-all-pages banner */
+#txn-select-all-bar {
+    background: #d9edf7;
+    border-bottom: 1px solid #bce8f1;
+    padding: 8px 14px;
+    font-size: 13px;
+    display: none;
+}
+
+#txn-select-all-bar a {
+    font-weight: 600;
+}
+
+/* ── Dark mode — app-specific overrides not covered by darkmode.css ─── */
+/* darkmode.css handles boxes, sidebar, navbar, forms, tables, modals,  */
+/* pagination, footer, and text. Only app-specific elements live here.  */
+
+/* AdminLTE adds a box-shadow that darkmode.css doesn't remove */
+body.dark-mode .box {
+    box-shadow: none;
+}
+
+/* lightmode.css sets a visible border-right on the sidebar; hide it in dark mode */
+body.dark-mode .main-sidebar {
+    border-right-color: #272c30;
+}
+
+/* Selected transaction row (app-specific) */
+body.dark-mode #txn-tbody tr.selected td {
+    background-color: #1b3a5c !important;
+}
+
+/* Job detail rows (app-specific) */
+body.dark-mode .job-detail-row {
+    background-color: #2a2f34 !important;
+}
+
+body.dark-mode .detail-inner {
+    border-bottom-color: #353c42;
+}
+
+/* Inline status text (app-specific) */
+body.dark-mode #batch-status {
+    color: #b0b8c0;
+}
+
+body.dark-mode .help-block {
+    color: #b0b8c0;
+}
+
+/* Category chips (app-specific) */
+body.dark-mode .cat-chip {
+    background: #272c30;
+    border-color: #353c42;
+    color: #bec5cb;
+}
+
+body.dark-mode .cat-chip .cat-notes {
+    color: #b0b8c0;
+}
+
+body.dark-mode .cat-chip-transfer {
+    background: #1a3a5c;
+    border-color: #2a5a8c;
+    color: #8ec8f2;
+}
+
+body.dark-mode .cat-chip-transfer .fa {
+    color: #6db3d8;
+}
+
+/* Alerts — Bootstrap's defaults are unreadable on dark backgrounds */
+body.dark-mode .alert-warning {
+    background-color: #2e2408;
+    border-color: #6b5000;
+    color: #f39c12;
+}
+
+body.dark-mode .alert-success {
+    background-color: #0a2115;
+    border-color: #004726;
+    color: #4caf76;
+}
+
+body.dark-mode .alert-danger {
+    background-color: #250a0a;
+    border-color: #dd4b39;
+    color: #e47365;
+}
+
+body.dark-mode .alert-info {
+    background-color: #00374a;
+    border-color: #006b87;
+    color: #47b2f5;
+}
+
+/* Select-all pages banner (app-specific) */
+body.dark-mode #txn-select-all-bar {
+    background: #272c30;
+    border-bottom-color: #353c42;
+    color: #bec5cb;
+}
+
+body.dark-mode #txn-select-all-bar a {
+    color: #5fa4cc;
+}
+
+/* Filter row in transactions page */
+.txn-filter-row {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+/* Box collapse buttons */
+body.dark-mode .btn-box-tool {
+    color: #b0b8c0;
+}
+
+body.dark-mode .btn-box-tool:hover {
+    color: #fff;
+}
+
+/* Restore btn-primary text colour inside box headers.
+   darkmode.css sets .box>.box-header .btn { color: #bec5cb } which
+   makes btn-primary look greyed-out / disabled even when active. */
+body.dark-mode .box > .box-header .btn-primary {
+    color: #fff;
+}
+
+/* AI prompt/response <pre> blocks in dark mode.
+   darkmode.css sets pre { background: #1f2327 } but Bootstrap's
+   default color: #333 is never overridden, making text near-invisible. */
+body.dark-mode pre.detail-pre {
+    color: #c9d1d9;
+}
+
+/* Default label/badge — needs enough contrast against dark table rows (#272c30 / #373f45) */
+body.dark-mode .label-default {
+    background-color: #55606a;
+    color: #dde2e7;
+    border: 1px solid #7a8794;
+}
+
+/* Review section headings (app-specific) */
+body.dark-mode .review-section-heading {
+    border-bottom-color: #353c42;
+    color: #bec5cb;
+}
+
+body.dark-mode .review-section-heading small {
+    color: #85929e;
+}
+
+/* Transaction filter row */
+body.dark-mode .txn-filter-row label {
+    color: #85929e;
+}
+
+body.dark-mode .txn-filter-row .checkbox label {
+    color: #bec5cb;
+}
+
+/* Dropdown inside box-header must have visible items.
+   darkmode.css sets .skin-firefly-iii .box>.box-header .btn { color: #bec5cb }
+   but that doesn't reach dropdown <li><a> children. The darkmode.css rules for
+   .skin-firefly-iii .dropdown-menu handle the dropdown background and link
+   colour, but they are scoped to .skin-firefly-iii which is only on <body>.
+   We add a rule specifically for dropdowns opened by box-header buttons so
+   the menu items are readable. */
+body.dark-mode .box-header .dropdown-menu > li > a {
+    color: #bec5cb !important;
+}
+
+body.dark-mode .box-header .dropdown-menu > li > a:hover,
+body.dark-mode .box-header .dropdown-menu > li > a:focus {
+    color: #fff !important;
+    background-color: #404950;
+}
+
+body.dark-mode .box-header .dropdown-menu > .divider {
+    background-color: #454e56;
+}
+
+/* ── Flatpickr dark mode ──────────────────────────────────────────────── */
+body.dark-mode .flatpickr-calendar {
+    background: #353c42;
+    border: 1px solid #454e56;
+    box-shadow: 0 3px 13px rgba(0,0,0,.4);
+    color: #bec5cb;
+}
+
+body.dark-mode .flatpickr-calendar.arrowTop::before { border-bottom-color: #454e56; }
+body.dark-mode .flatpickr-calendar.arrowTop::after  { border-bottom-color: #353c42; }
+body.dark-mode .flatpickr-calendar.arrowBottom::before { border-top-color: #454e56; }
+body.dark-mode .flatpickr-calendar.arrowBottom::after  { border-top-color: #353c42; }
+
+body.dark-mode .flatpickr-months,
+body.dark-mode .flatpickr-weekdays,
+body.dark-mode span.flatpickr-weekday {
+    background: #272c30;
+    color: #85929e;
+    fill: #85929e;
+}
+
+body.dark-mode .flatpickr-current-month,
+body.dark-mode .flatpickr-current-month .flatpickr-monthDropdown-months {
+    background: #272c30;
+    color: #bec5cb;
+}
+
+body.dark-mode .flatpickr-current-month .numInputWrapper input,
+body.dark-mode .flatpickr-current-month .numInputWrapper span {
+    color: #bec5cb;
+}
+
+body.dark-mode .flatpickr-months .flatpickr-prev-month,
+body.dark-mode .flatpickr-months .flatpickr-next-month {
+    color: #bec5cb;
+    fill: #bec5cb;
+}
+
+body.dark-mode .flatpickr-months .flatpickr-prev-month:hover svg,
+body.dark-mode .flatpickr-months .flatpickr-next-month:hover svg {
+    fill: #fff;
+}
+
+body.dark-mode .flatpickr-day {
+    color: #bec5cb;
+    border-color: transparent;
+}
+
+body.dark-mode .flatpickr-day:hover,
+body.dark-mode .flatpickr-day:focus {
+    background: #454e56;
+    border-color: #454e56;
+    color: #fff;
+}
+
+body.dark-mode .flatpickr-day.today {
+    border-color: #3c8dbc;
+}
+
+body.dark-mode .flatpickr-day.today:hover {
+    background: #3c8dbc;
+    border-color: #3c8dbc;
+    color: #fff;
+}
+
+body.dark-mode .flatpickr-day.selected,
+body.dark-mode .flatpickr-day.selected:hover {
+    background: #3c8dbc;
+    border-color: #3c8dbc;
+    color: #fff;
+}
+
+body.dark-mode .flatpickr-day.flatpickr-disabled,
+body.dark-mode .flatpickr-day.flatpickr-disabled:hover,
+body.dark-mode .flatpickr-day.prevMonthDay,
+body.dark-mode .flatpickr-day.nextMonthDay {
+    color: #55606a;
+}
+
+/* ── Help / Documentation tab ────────────────────────────────────── */
+.docs-container h2 {
+    margin-top: 36px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #3c8dbc;
+}
+
+.docs-container h3 {
+    margin-top: 24px;
+    color: #555;
+}
+
+body.dark-mode .docs-container h3 {
+    color: #bec5cb;
+}
+
+.docs-container p,
+.docs-container li {
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.docs-container ul {
+    padding-left: 20px;
+}
+
+.docs-container .step {
+    background: #fff;
+    border: 1px solid #d2d6de;
+    border-radius: 4px;
+    padding: 14px 18px;
+    margin: 12px 0;
+}
+
+body.dark-mode .docs-container .step {
+    background: #272c30;
+    border-color: #454e56;
+}
+
+.docs-container .step .step-num {
+    display: inline-block;
+    width: 28px;
+    height: 28px;
+    line-height: 28px;
+    text-align: center;
+    background: #3c8dbc;
+    color: #fff;
+    border-radius: 50%;
+    font-weight: 700;
+    font-size: 14px;
+    margin-right: 8px;
+}
+
+.docs-container blockquote {
+    font-size: 13px;
+    border-left-color: #3c8dbc;
+}
+
+.docs-container img {
+    max-width: 100%;
+    border: 1px solid #d2d6de;
+    border-radius: 4px;
+    margin: 10px 0;
+}
+
+body.dark-mode .docs-container img {
+    border-color: #454e56;
+}
+
+.docs-container code {
+    background: #f4f4f5;
+    padding: 2px 5px;
+    border-radius: 3px;
+    font-size: 13px;
+}
+
+body.dark-mode .docs-container code {
+    background: #1f2327;
+    color: #c9d1d9;
+}
+
+.docs-container pre {
+    background: #f4f4f5;
+    border: none;
+    font-size: 13px;
+}
+
+body.dark-mode .docs-container pre {
+    background: #1f2327;
+    color: #c9d1d9;
+}
+
+.docs-toc {
+    background: #fff;
+    border: 1px solid #d2d6de;
+    border-radius: 4px;
+    padding: 14px 18px;
+    margin-bottom: 24px;
+}
+
+body.dark-mode .docs-toc {
+    background: #272c30;
+    border-color: #454e56;
+}
+
+.docs-toc ul {
+    margin-bottom: 0;
+}
+
+.docs-toc a {
+    font-size: 13px;
+}
+
+.docs-outcome {
+    display: flex;
+    gap: 12px;
+    margin: 12px 0;
+}
+
+.docs-outcome > div {
+    flex: 1;
+    padding: 12px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+.outcome-classified {
+    background: #e8f5e9;
+    border: 1px solid #a5d6a7;
+}
+
+.outcome-assumed {
+    background: #fff8e1;
+    border: 1px solid #ffe082;
+}
+
+.outcome-review {
+    background: #fce4ec;
+    border: 1px solid #ef9a9a;
+}
+
+body.dark-mode .outcome-classified {
+    background: #1a3c28;
+    border-color: #2e7d32;
+    color: #a5d6a7;
+}
+
+body.dark-mode .outcome-assumed {
+    background: #3d3008;
+    border-color: #9a7b1a;
+    color: #ffe082;
+}
+
+body.dark-mode .outcome-review {
+    background: #3d1a1a;
+    border-color: #9a2a2a;
+    color: #ef9a9a;
+}

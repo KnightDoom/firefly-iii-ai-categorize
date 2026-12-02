@@ -1,139 +1,1169 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport"
-          content="width=device-width, user-scalable=no, initial-scale=1.0, minimum-scale=1.0">
-    <meta http-equiv="X-UA-Compatible" content="ie=edge">
-    <title>FireflyService III AI Categorizer</title>
-    <style>
-        body {
-            font-family: sans-serif;
-            background: lightgray;
-        }
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 
-        .container {
-            max-width: max(80%, 1024px);
-            margin: 5% auto;
-            padding: 24px;
-            background: #FFF;
-            border-radius: 5px;
-            box-shadow: 0 0 5px rgba(0, 0, 0, .25);
-        }
+    <title>AI Categorizer &raquo; Firefly III</title>
 
-        h1 {
-            text-align: center;
-        }
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 
-        .job {
-            border: solid 1px;
-            border-radius: 5px;
-            margin-bottom: 2em;
-            padding: 24px;
-        }
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/admin-lte/2.4.18/css/AdminLTE.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
+    <link rel="stylesheet" href="/lightmode.css">
+    <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:400&display=swap">
 
-        pre {
-            padding: 7px;
-            background: #eeeeee;
-            overflow-x: auto;
-        }
-    </style>
 </head>
-<body>
-<div class="container">
-    <h1>Firefly III AI Categorizer</h1>
-    <section>
-        <h2>Jobs</h2>
-        <div id="mount"></div>
-<!--        <article class="job">-->
-<!--            <div><strong>Status:</strong> <span>queued</span></div>-->
-<!--            <div><strong>Created:</strong>-->
-<!--                <time>2023-05-21 15:50:00</time>-->
-<!--            </div>-->
-<!--            <div><strong>Webhook UUID:</strong> <span>34zrurjd-44df-we4dtfds</span></div>-->
-<!--            <div><strong>Destination name:</strong> <span>LIEFERANDO.DE LIEFERSERVI</span></div>-->
-<!--            <div><strong>Description:</strong> <span>LIEFERANDO.DE LIEFERSERVI; AMSTERDAM NL; KARTE 8338; 40010075001 16052023; KDN-REF 000000986464</span>-->
-<!--            </div>-->
-<!--            <div><strong>Prompt:</strong><br>-->
-<!--                <pre>Given i want to categorize transactions on my bank account into this categories: Bargeld, Gas, Haushalt, Kino, Lebensmittel, Lieferdienst, ÖPNV, Restaurants, Rundfunkbeitrag, Strom-->
-<!--In which category would a transaction from "LIEFERANDO.DE LIEFERSERVI" with the subject "LIEFERANDO.DE LIEFERSERVI; AMSTERDAM NL; KARTE 8338; 40010075001 16052023; KDN-REF 000000986464" fall into?-->
-<!--Just output the name of the category. Does not have to be a complete sentence.</pre>-->
-<!--            </div>-->
-<!--            <div><strong>Open AI's guess:</strong><br>-->
-<!--                <pre>-->
-<!--Lieferdienst-->
-<!--</pre>-->
-<!--            </div>-->
-<!--        </article>-->
-    </section>
-</div>
 
-<script src="/socket.io/socket.io.js"></script>
-<script>
-    let socket = io();
+<body class="skin-firefly-iii sidebar-mini hold-transition">
+    <script>
+        if ('true' === localStorage.getItem('ff3ai_sidebar_collapsed')) {
+            document.body.classList.add('sidebar-collapse');
+        }
+        // Apply cached theme synchronously before first paint to prevent flash.
+        (function () {
+            var t = localStorage.getItem('ff3ai_theme');
+            var dark = t === 'dark' || (t === 'browser' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            if (dark) {
+                document.body.classList.add('dark-mode');
+                var l = document.createElement('link');
+                l.id = 'dark-theme-css';
+                l.rel = 'stylesheet';
+                l.href = '/darkmode.css';
+                document.head.appendChild(l);
+            }
+        })();
+    </script>
+    <div class="wrapper">
 
-    const mount = document.getElementById('mount');
+        <!-- ═══════════════════════ HEADER ═══════════════════════════ -->
+        <header class="main-header">
+            <a href="/" class="logo">
+                <span class="logo-mini"><b>AI</b></span>
+                <span class="logo-lg"><b>Firefly</b>III&nbsp;AI</span>
+            </a>
+            <nav class="navbar navbar-static-top" role="navigation">
+                <a href="#" class="sidebar-toggle" data-toggle="push-menu" role="button">
+                    <span class="sr-only">Toggle navigation</span>
+                </a>
+                <div class="navbar-custom-menu">
+                    <ul class="nav navbar-nav">
+                        <li>
+                            <a href="#">
+                                <i class="fa fa-circle" id="conn-dot" style="color:#d2d6de"></i>
+                                &nbsp;<span id="conn-label" style="font-size:13px">Connecting&hellip;</span>
+                            </a>
+                        </li>
+                    </ul>
+                </div>
+            </nav>
+        </header>
 
-    socket.on('jobs', jobs => {
-        console.log('jobs', jobs);
+        <!-- ═══════════════════════ SIDEBAR ═════════════════════════ -->
+        <aside class="main-sidebar">
+            <section class="sidebar">
+                <ul class="sidebar-menu" data-widget="tree">
+                    <li class="header">AI CATEGORIZER</li>
+                    <li class="active" id="nav-jobs">
+                        <a href="#" onclick="return switchTab('jobs')">
+                            <i class="fa fa-tasks"></i>
+                            <span>Jobs</span>
+                            <span class="pull-right-container">
+                                <small class="label pull-right bg-blue" id="jobs-running-badge"
+                                    style="display:none"></small>
+                            </span>
+                        </a>
+                    </li>
+                    <li id="nav-transactions">
+                        <a href="#" onclick="return switchTab('transactions')">
+                            <i class="fa fa-list-alt"></i>
+                            <span>Transactions</span>
+                        </a>
+                    </li>
+                    <li id="nav-review">
+                        <a href="#" onclick="return switchTab('review')">
+                            <i class="fa fa-flag-o"></i>
+                            <span>Review</span>
+                            <span class="pull-right-container">
+                                <small class="label pull-right bg-red" id="review-count-badge"
+                                    style="display:none"></small>
+                            </span>
+                        </a>
+                    </li>
+                    <li class="header">CLASSIFICATIONS</li>
+                    <li id="nav-categories">
+                        <a href="#" onclick="return switchTab('categories')">
+                            <i class="fa fa-bookmark-o"></i>
+                            <span>Categories</span>
+                        </a>
+                    </li>
+                    <li id="nav-accounts">
+                        <a href="#" onclick="return switchTab('accounts')">
+                            <i class="fa fa-building-o"></i>
+                            <span>Accounts</span>
+                        </a>
+                    </li>
+                    <li class="header">OPTIONS</li>
+                    <li id="nav-help">
+                        <a href="#" onclick="return switchTab('help')">
+                            <i class="fa fa-question-circle"></i>
+                            <span>Help</span>
+                        </a>
+                    </li>
+                    <li id="nav-settings">
+                        <a href="#" onclick="return switchTab('settings')">
+                            <i class="fa fa-cog"></i>
+                            <span>Settings</span>
+                            <span class="pull-right-container">
+                                <small class="label pull-right bg-red" id="settings-badge"
+                                    style="display:none">!</small>
+                            </span>
+                        </a>
+                    </li>
+                </ul>
+            </section>
+        </aside>
 
-        jobs.sort((a, b) => {
-            return new Date(b.created) - new Date(a.created);
-        })
+        <!-- ═══════════════════════ CONTENT ═════════════════════════ -->
+        <div class="content-wrapper">
 
-        jobs.forEach(job => {
-            const element = document.createElement('div');
-            element.innerHTML = renderJob(job);
-            mount.appendChild(element)
-        });
-    });
+            <section class="content-header">
+                <h1 id="page-title">Jobs <small id="page-subtitle">Recent classification activity</small></h1>
+                <ol class="breadcrumb">
+                    <li><a href="#"><i class="fa fa-home"></i> Firefly III</a></li>
+                    <li class="active" id="breadcrumb-leaf">Jobs</li>
+                </ol>
+            </section>
 
-    socket.on('job created', e => {
-        console.log('job created', e);
-        const element = document.createElement('div');
-        element.innerHTML = renderJob(e.job);
-        mount.prepend(element);
-    })
+            <section class="content">
 
-    socket.on('job updated', e => {
-        console.log('job updated', e)
+                <!-- ─────────────────── JOBS ─────────────────── -->
+                <div id="tab-jobs">
 
-        const element = document.createElement('div');
-        element.innerHTML = renderJob(e.job);
+                    <div class="row hidden-xs">
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box bg-aqua-gradient">
+                                <span class="info-box-icon"><i class="fa fa-tasks"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text">Total</span>
+                                    <span class="info-box-number" id="stat-total">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box bg-blue-gradient">
+                                <span class="info-box-icon"><i class="fa fa-spinner"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text">Running</span>
+                                    <span class="info-box-number" id="stat-running">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box bg-green-gradient">
+                                <span class="info-box-icon"><i class="fa fa-check"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text">Classified</span>
+                                    <span class="info-box-number" id="stat-classified">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box bg-teal-gradient">
+                                <span class="info-box-icon"><i class="fa fa-question-circle"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text">Assumed</span>
+                                    <span class="info-box-number" id="stat-assumed">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box" style="background:linear-gradient(to right,#e8722f,#f0914f)">
+                                <span class="info-box-icon"><i class="fa fa-flag-o"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text" style="color:#fff">Review</span>
+                                    <span class="info-box-number" style="color:#fff" id="stat-review">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-2 col-md-4 col-sm-4 col-xs-6">
+                            <div class="info-box bg-maroon" style="background:#c0392b">
+                                <span class="info-box-icon"><i class="fa fa-times-circle"></i></span>
+                                <div class="info-box-content">
+                                    <span class="info-box-text">Failed</span>
+                                    <span class="info-box-number" id="stat-failed">0</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-        const oldElement = document.querySelector(`[data-job-id="${e.job.id}"]`);
-        oldElement.before(element);
-        oldElement.remove();
-    })
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title">Classification Jobs</h3>
+                                    <div class="box-tools pull-right">
+                                        <button type="button" class="btn btn-box-tool" data-widget="collapse">
+                                            <i class="fa fa-minus"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-body no-padding">
+                                    <table class="table table-hover" id="job-table">
+                                        <thead>
+                                            <tr>
+                                                <th style="width:18px"></th>
+                                                <th>Destination</th>
+                                                <th class="hidden-xs">Description</th>
+                                                <th class="text-right hidden-sm hidden-xs">Amount</th>
+                                                <th>Category</th>
+                                                <th>Outcome</th>
+                                                <th class="hidden-xs text-right">Time</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="job-tbody">
+                                            <tr id="job-empty-row">
+                                                <td colspan="7" class="text-center text-muted" style="padding:40px 0">
+                                                    <i class="fa fa-inbox fa-3x"
+                                                        style="display:block;margin-bottom:10px;opacity:.3"></i>
+                                                    No jobs yet &mdash; waiting for webhooks or run a batch.
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-    const renderJob = (job) => {
-        return `<article class="job" data-job-id="${job.id}">
-            <div><strong>ID:</strong> <span>${job.id}</span></div>
-            <div><strong>Status:</strong> <span>${job.status}</span></div>
-            <div><strong>Created:</strong>
-                <time>${Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'medium'
-        }).format(new Date(job.created))}</time>
+                </div><!-- /tab-jobs -->
+
+                <!-- ─────────────────── TRANSACTIONS ─────────────────── -->
+                <div id="tab-transactions" style="display:none">
+
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-default">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-filter"></i> Filters</h3>
+                                </div>
+                                <div class="box-body">
+                                    <div class="row txn-filter-row">
+                                        <div class="col-sm-3 col-md-2">
+                                            <label style="font-size:12px;font-weight:600;display:block">Date
+                                                range</label>
+                                            <div class="input-group input-group-sm">
+                                                <span class="input-group-addon">From</span>
+                                                <input type="text" class="form-control" id="txn-start"
+                                                    placeholder="YYYY-MM-DD" readonly>
+                                            </div>
+                                            <div class="input-group input-group-sm" style="margin-top:4px">
+                                                <span class="input-group-addon">To</span>
+                                                <input type="text" class="form-control" id="txn-end"
+                                                    placeholder="YYYY-MM-DD" readonly>
+                                            </div>
+                                        </div>
+                                        <div class="col-sm-3 col-md-2">
+                                            <label style="font-size:12px;font-weight:600;display:block">Category</label>
+                                            <select class="form-control input-sm" id="txn-filter-category"
+                                                onchange="loadTransactions()">
+                                                <option value="">— all —</option>
+                                            </select>
+                                            <div class="checkbox" style="margin:8px 0 0">
+                                                <label style="font-size:12px">
+                                                    <input type="checkbox" id="txn-filter-missing-cat"
+                                                        onchange="onMissingCatChange();loadTransactions()">
+                                                    Missing category
+                                                </label>
+                                            </div>
+                                        </div>
+                                        <div class="col-sm-3 col-md-2">
+                                            <label
+                                                style="font-size:12px;font-weight:600;display:block">Destination</label>
+                                            <input type="text" class="form-control input-sm" id="txn-filter-dest"
+                                                placeholder="e.g. Amazon, (no name)…" onchange="loadTransactions()">
+                                            <div class="checkbox" style="margin:8px 0 0">
+                                                <label style="font-size:12px">
+                                                    <input type="checkbox" id="txn-filter-missing-dest"
+                                                        onchange="onMissingDestChange();loadTransactions()">
+                                                    Missing destination
+                                                </label>
+                                            </div>
+                                        </div>
+                                        <div class="col-sm-3 col-md-2">
+                                            <label style="font-size:12px;font-weight:600;display:block">&nbsp;</label>
+                                            <button type="button" class="btn btn-default btn-sm"
+                                                onclick="loadTransactions()" style="margin-bottom:8px">
+                                                <i class="fa fa-refresh"></i> Load
+                                            </button>
+                                            <br>
+                                            <a href="#" onclick="clearTxnFilters();return false" style="font-size:12px">
+                                                <i class="fa fa-eraser"></i> Clear
+                                            </a>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="txn-flash"></div>
+
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title">Withdrawals</h3>
+                                    <div class="box-tools pull-right">
+                                        <span class="label label-primary" id="txn-sel-badge"
+                                            style="display:none;margin-right:8px"></span>
+                                        <div class="btn-group" style="margin-right:8px">
+                                            <button type="button" class="btn btn-primary btn-sm dropdown-toggle"
+                                                id="btn-recategorize" disabled data-toggle="dropdown"
+                                                aria-haspopup="true" aria-expanded="false">
+                                                <i class="fa fa-magic"></i> Actions <span class="caret"></span>
+                                            </button>
+                                            <ul class="dropdown-menu dropdown-menu-right">
+                                                <li><a href="#" onclick="recategorizeSelected('classify');return false">
+                                                        <i class="fa fa-bookmark-o"></i> Set Category</a></li>
+                                                <li><a href="#"
+                                                        onclick="recategorizeSelected('destination');return false">
+                                                        <i class="fa fa-building-o"></i> Set Destination</a></li>
+                                                <li role="separator" class="divider"></li>
+                                                <li><a href="#" onclick="recategorizeSelected('both');return false">
+                                                        <i class="fa fa-magic"></i> Set Both</a></li>
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div id="txn-select-all-bar">
+                                    All <strong id="txn-page-count"></strong> transactions on this page are selected.
+                                    &nbsp;<a href="#" onclick="selectAllPages();return false">Select all <strong
+                                            id="txn-all-count"></strong> transactions in this period</a>
+                                    &nbsp;&mdash;&nbsp;<a href="#" onclick="clearSelection();return false">Clear
+                                        selection</a>
+                                </div>
+                                <div class="box-body no-padding">
+                                    <table class="table table-striped table-hover">
+                                        <thead>
+                                            <tr>
+                                                <th style="width:18px">
+                                                    <input type="checkbox" id="txn-select-all"
+                                                        onchange="toggleSelectAll(this)">
+                                                </th>
+                                                <th>Date</th>
+                                                <th>Destination</th>
+                                                <th class="hidden-xs">Description</th>
+                                                <th class="text-right">Amount</th>
+                                                <th>Category</th>
+                                                <th class="hidden-xs">AI tag</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="txn-tbody">
+                                            <tr>
+                                                <td colspan="7" class="text-center text-muted" style="padding:40px 0">
+                                                    Set a date range above and click Load.
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div class="box-footer clearfix" id="txn-footer" style="display:none">
+                                    <ul class="pagination pagination-sm no-margin pull-right" id="txn-pagination"></ul>
+                                    <p class="text-muted" style="line-height:34px" id="txn-count"></p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                </div><!-- /tab-transactions -->
+
+                <!-- ─────────────────── REVIEW ─────────────────── -->
+                <div id="tab-review" style="display:none">
+
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-default">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-flag-o"></i> Review</h3>
+                                    <div class="box-tools pull-right">
+                                        <button type="button" class="btn btn-default btn-sm" onclick="loadReview()">
+                                            <i class="fa fa-refresh"></i> Refresh
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-body">
+                                    <div id="review-action-bar" style="display:none">
+                                        <button type="button" class="btn btn-primary" id="btn-submit-all"
+                                            onclick="submitAllReview()" disabled>
+                                            <i class="fa fa-check"></i> Apply categorized
+                                        </button>
+                                        &nbsp;
+                                        <span id="review-progress" style="font-size:12px;color:#848484"></span>
+                                        &nbsp;
+                                        <span id="review-processing-status" style="font-size:13px"></span>
+                                    </div>
+                                    <!-- ── Subheading: Review ── -->
+                                    <div id="review-section-categories">
+                                        <h4 class="review-section-heading">
+                                            <i class="fa fa-bookmark-o"></i> Review
+                                            <small>Assign categories and verify destination accounts</small>
+                                        </h4>
+                                        <div id="review-body">
+                                            <p class="text-muted">Click Refresh to load transactions flagged for human review.</p>
+                                        </div>
+                                    </div>
+                                    <!-- ── Subheading: Convert to Transfers ── -->
+                                    <div id="review-section-transfers">
+                                        <h4 class="review-section-heading" style="margin-top:18px">
+                                            <i class="fa fa-exchange"></i> Convert to Transfers
+                                            <small>Convert withdrawals categorized as "Transfers" to actual transfer transactions</small>
+                                        </h4>
+                                        <div id="transfer-body">
+                                            <p class="text-muted">Click Refresh to load transactions that should be converted to transfers.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                </div><!-- /tab-review -->
+
+                <!-- ─────────────────── CATEGORIES ─────────────────── -->
+                <div id="tab-categories" style="display:none">
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-bookmark-o"></i> AI-Visible Categories</h3>
+                                    <div class="box-tools pull-right">
+                                        <button type="button" class="btn btn-default btn-sm" onclick="loadCategories()">
+                                            <i class="fa fa-refresh"></i> Refresh
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-body" id="cat-body">
+                                    <p class="text-muted">Click Refresh to load categories from Firefly III.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div><!-- /tab-categories -->
+
+                <!-- ─────────────────── ACCOUNTS ─────────────────── -->
+                <div id="tab-accounts" style="display:none">
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-building-o"></i> Expense Accounts (Destination
+                                        Matching)</h3>
+                                    <div class="box-tools pull-right">
+                                        <button type="button" class="btn btn-default btn-sm" onclick="loadAccounts()">
+                                            <i class="fa fa-refresh"></i> Refresh
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-body" id="acct-body">
+                                    <p class="text-muted">Click Refresh to load expense accounts from Firefly III. These
+                                        are the accounts the AI can match payees against when destination matching is
+                                        enabled.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div><!-- /tab-accounts -->
+
+                <!-- ─────────────────── SETTINGS ─────────────────── -->
+                <div id="tab-settings" style="display:none">
+
+                    <div id="settings-flash"></div>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-plug"></i> Firefly III Connection</h3>
+                                </div>
+                                <div class="box-body">
+                                    <form class="form-horizontal">
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">Instance URL</label>
+                                            <div class="col-sm-8">
+                                                <input type="url" class="form-control" id="cfg-firefly-url"
+                                                    placeholder="https://firefly.example.com">
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">Personal Access Token</label>
+                                            <div class="col-sm-8">
+                                                <input type="password" class="form-control" id="cfg-firefly-token"
+                                                    placeholder="Leave blank to keep existing">
+                                                <p class="help-block" id="token-hint"
+                                                    style="display:none;color:#3c763d">
+                                                    <i class="fa fa-check-circle"></i> Token is configured
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </form>
+                                </div>
+                                <div class="box-footer">
+                                    <button type="button" class="btn btn-default" id="btn-test"
+                                        onclick="testConnection()">
+                                        <i class="fa fa-check-circle-o"></i> Test connection
+                                    </button>
+                                    <span id="test-result" style="margin-left:10px;font-size:13px"></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="col-md-6">
+                            <div class="box box-primary">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-magic"></i> AI Provider</h3>
+                                </div>
+                                <div class="box-body">
+                                    <form class="form-horizontal">
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">Provider</label>
+                                            <div class="col-sm-8">
+                                                <select class="form-control" id="cfg-provider"
+                                                    onchange="onProviderChange()">
+                                                    <option value="openai">OpenAI</option>
+                                                    <option value="gemini">Google Gemini</option>
+                                                    <option value="deepseek">Deepseek</option>
+                                                </select>
+                                            </div>
+                                        </div>
+
+                                        <div id="section-openai">
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <div class="col-sm-8">
+                                                    <input type="password" class="form-control" id="cfg-openai-key"
+                                                        placeholder="Leave blank to keep existing">
+                                                    <p class="help-block" id="openai-key-hint"
+                                                        style="display:none;color:#3c763d">
+                                                        <i class="fa fa-check-circle"></i> Key is configured
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">Model</label>
+                                                <div class="col-sm-8">
+                                                    <input type="text" class="form-control" id="cfg-openai-model"
+                                                        placeholder="gpt-4o-mini">
+                                                </div>
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">
+                                                    Base URL
+                                                    <small class="text-muted">(optional)</small>
+                                                </label>
+                                                <div class="col-sm-8">
+                                                    <input type="url" class="form-control" id="cfg-openai-base-url"
+                                                        placeholder="https://api.openai.com/v1">
+                                                    <p class="help-block">Override for Ollama or other OpenAI-compatible
+                                                        APIs.</p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div id="section-gemini" style="display:none">
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <div class="col-sm-8">
+                                                    <input type="password" class="form-control" id="cfg-gemini-key"
+                                                        placeholder="Leave blank to keep existing">
+                                                    <p class="help-block" id="gemini-key-hint"
+                                                        style="display:none;color:#3c763d">
+                                                        <i class="fa fa-check-circle"></i> Key is configured
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">Model</label>
+                                                <div class="col-sm-8">
+                                                    <input type="text" class="form-control" id="cfg-gemini-model"
+                                                        placeholder="gemini-2.5-flash">
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div id="section-deepseek" style="display:none">
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <div class="col-sm-8">
+                                                    <input type="password" class="form-control" id="cfg-deepseek-key"
+                                                        placeholder="Leave blank to keep existing">
+                                                    <p class="help-block" id="deepseek-key-hint"
+                                                        style="display:none;color:#3c763d">
+                                                        <i class="fa fa-check-circle"></i> Key is configured
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="col-sm-4 control-label">Model</label>
+                                                <div class="col-sm-8">
+                                                    <input type="text" class="form-control" id="cfg-deepseek-model"
+                                                        placeholder="deepseek-chat">
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="box box-default">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-sliders"></i> Behaviour</h3>
+                                </div>
+                                <div class="box-body">
+                                    <form class="form-horizontal">
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">Tag prefix</label>
+                                            <div class="col-sm-4">
+                                                <input type="text" class="form-control" id="cfg-tag-prefix"
+                                                    placeholder="ai">
+                                                <p class="help-block">
+                                                    Tags applied to transactions:
+                                                    <code>&lt;prefix&gt;:classified</code>,
+                                                    <code>:assumed</code>,
+                                                    <code>:needs-review</code>
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">
+                                                Additional context
+                                                <small class="text-muted">(optional)</small>
+                                            </label>
+                                            <div class="col-sm-8">
+                                                <textarea class="form-control" id="cfg-custom-context" rows="5"
+                                                    placeholder="Provide any context that helps the AI make better decisions. For example:&#10;- I have no business expenses, classify everything as personal&#10;- I live in the UK; currency amounts are GBP&#10;- Transactions from &quot;AMZN&quot; are always household purchases"></textarea>
+                                                <p class="help-block">
+                                                    This text is appended to the AI system prompt verbatim.
+                                                    Use it to describe your financial situation, rule out irrelevant
+                                                    categories,
+                                                    or clarify ambiguous merchant names.
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <div class="col-sm-offset-4 col-sm-8">
+                                                <div class="checkbox">
+                                                    <label>
+                                                        <input type="checkbox" id="cfg-destination-match">
+                                                        <strong>Set destination account automatically</strong>
+                                                    </label>
+                                                </div>
+                                                <p class="help-block" style="margin-top:2px">
+                                                    When enabled, webhook-triggered classifications will also attempt to
+                                                    match or create an expense account (payee) for each withdrawal.
+                                                    On the Transactions page you can always choose whether to classify
+                                                    categories, set destinations, or both — regardless of this setting.
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-4 control-label">Review search engine</label>
+                                            <div class="col-sm-4">
+                                                <select class="form-control" id="cfg-search-engine">
+                                                    <option value="">Disabled</option>
+                                                    <option value="google">Google</option>
+                                                    <option value="duckduckgo">DuckDuckGo</option>
+                                                </select>
+                                                <p class="help-block" style="margin-top:2px">
+                                                    When set, a search icon appears next to transaction names on the
+                                                    Review page. Clicking it opens a new tab searching the term in the
+                                                    chosen engine.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="col-md-6">
+                            <div class="box box-default collapsed-box">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-cogs"></i> Advanced</h3>
+                                    <div class="box-tools pull-right">
+                                        <button type="button" class="btn btn-box-tool" data-widget="collapse">
+                                            <i class="fa fa-plus"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-body" style="display:none">
+                                    <form class="form-horizontal">
+                                        <div class="form-group">
+                                            <label class="col-sm-5 control-label">History context limit</label>
+                                            <div class="col-sm-3">
+                                                <input type="number" class="form-control" id="cfg-history-context-limit"
+                                                    min="1" max="50" placeholder="5">
+                                            </div>
+                                            <div class="col-sm-4" style="padding-top:7px">
+                                                <small class="text-muted">
+                                                    How many of your past transactions the AI sees as examples when
+                                                    classifying a new one.
+                                                    Higher values improve accuracy for ambiguous merchants but increase
+                                                    AI cost and latency.
+                                                    Leave blank to use the default (5).
+                                                </small>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-5 control-label">History lookback days</label>
+                                            <div class="col-sm-3">
+                                                <input type="number" class="form-control" id="cfg-history-lookback-days"
+                                                    min="1" placeholder="90">
+                                            </div>
+                                            <div class="col-sm-4" style="padding-top:7px">
+                                                <small class="text-muted">
+                                                    How far back (in days) the AI searches for historical transaction
+                                                    examples.
+                                                    A longer window gives more context but may include outdated spending
+                                                    patterns.
+                                                </small>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-5 control-label">
+                                                Webhook concurrency
+                                                <small class="text-muted label label-default"
+                                                    style="font-size:10px;vertical-align:middle">restart</small>
+                                            </label>
+                                            <div class="col-sm-3">
+                                                <input type="number" class="form-control" id="cfg-worker-concurrency"
+                                                    min="1" max="20" placeholder="1">
+                                            </div>
+                                            <div class="col-sm-4" style="padding-top:7px">
+                                                <small class="text-muted">
+                                                    Number of incoming webhook transactions processed in parallel.
+                                                    Keep at <strong>1</strong> unless your Firefly III instance handles
+                                                    concurrent API writes reliably.
+                                                    Requires a restart to take effect.
+                                                </small>
+                                            </div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="col-sm-5 control-label">
+                                                Batch concurrency
+                                                <small class="text-muted label label-default"
+                                                    style="font-size:10px;vertical-align:middle">restart</small>
+                                            </label>
+                                            <div class="col-sm-3">
+                                                <input type="number" class="form-control" id="cfg-batch-concurrency"
+                                                    min="1" max="50" placeholder="5">
+                                            </div>
+                                            <div class="col-sm-4" style="padding-top:7px">
+                                                <small class="text-muted">
+                                                    Number of transactions processed simultaneously during a batch run.
+                                                    Higher values finish batch jobs faster but increase API rate-limit
+                                                    risk.
+                                                    Requires a restart to take effect.
+                                                </small>
+                                            </div>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-12">
+                            <button type="button" class="btn btn-primary" onclick="saveSettings()">
+                                <i class="fa fa-floppy-o"></i> Save settings
+                            </button>
+                            <span id="save-status" style="margin-left:12px;font-size:13px"></span>
+                        </div>
+                    </div>
+
+                </div><!-- /tab-settings -->
+
+                <!-- ─────────────────── HELP ─────────────────── -->
+                <div id="tab-help" style="display:none">
+                    <div class="row">
+                        <div class="col-md-12">
+                            <div class="box box-default">
+                                <div class="box-header with-border">
+                                    <h3 class="box-title"><i class="fa fa-question-circle"></i> Help &amp; Documentation</h3>
+                                </div>
+                                <div class="box-body">
+                                    <div class="docs-container">
+
+                <h1 style="margin-top:0"><i class="fa fa-question-circle" style="color:#3c8dbc"></i> Documentation</h1>
+                <p class="text-muted">A guide to setting up and using the Firefly III AI Categorizer.</p>
+
+                <!-- ═══════════ TABLE OF CONTENTS ═══════════ -->
+                <div class="docs-toc">
+                    <strong>Contents</strong>
+                    <ul>
+                        <li><a href="#overview">Overview</a></li>
+                        <li><a href="#setup">Setup</a></li>
+                        <li><a href="#pages">Using the application</a></li>
+                        <li><a href="#outcomes">The three-outcome classification model</a></li>
+                        <li><a href="#destination">Destination account matching</a></li>
+                        <li><a href="#batch">Batch &amp; transaction operations</a></li>
+                        <li><a href="#architecture">How it works</a></li>
+                    </ul>
+                </div>
+
+                <!-- ═══════════ OVERVIEW ═══════════ -->
+                <h2 id="overview">Overview</h2>
+                <p>
+                    The Firefly III AI Categorizer automatically classifies withdrawal transactions using an LLM
+                    (OpenAI, Gemini, DeepSeek, or a locally hosted model via Ollama). When Firefly III records a new
+                    withdrawal, it sends a webhook to the categorizer, which determines the best category and writes
+                    it back — all without manual intervention.
+                </p>
+                <p>Key features:</p>
+                <ul>
+                    <li><strong>Real-time webhook processing</strong> — new withdrawals are classified automatically as they are created.</li>
+                    <li><strong>Multiple AI providers</strong> — OpenAI, Google Gemini, DeepSeek, or any OpenAI-compatible endpoint (Ollama, Azure, etc.).</li>
+                    <li><strong>Three-outcome model</strong> — the AI tells you whether it is confident (CLASSIFIED), unsure (ASSUMED), or cannot classify (NEEDS REVIEW).</li>
+                    <li><strong>Web UI dashboard</strong> — real-time job monitoring, transaction browser, review queue, and full settings management.</li>
+                    <li><strong>Batch operations</strong> — classify all uncategorised withdrawals at once, or re-classify any selection of transactions.</li>
+                    <li><strong>History-aware classification</strong> — past categorised transactions are sent to the AI as examples. Repeated transactions from the same merchant are auto-matched without an AI call.</li>
+                    <li><strong>Destination account matching</strong> — the AI can also set the expense account (payee) for each withdrawal, and transactions miscategorised as "Transfers" can be converted into real transfers.</li>
+                    <li><strong>In-UI configuration</strong> — no need to restart; settings are saved through the web interface and persist across restarts.</li>
+                </ul>
+
+                <div class="alert alert-warning">
+                    <i class="fa fa-warning"></i> <strong>Security note:</strong> This application has no built-in authentication.
+                    Do not expose it directly to the internet. Run it on a private network or behind a reverse proxy with
+                    authentication (e.g. Nginx basic auth over HTTPS).
+                </div>
+
+                <!-- ═══════════ SETUP ═══════════ -->
+                <h2 id="setup">Setup</h2>
+
+                <div class="step">
+                    <span class="step-num">1</span> <strong>Run the server</strong>
+                    <p style="margin-top:8px">The recommended way is Docker Compose:</p>
+                    <pre><code>services:
+  categorizer:
+    image: ghcr.io/openaccountants/firefly-iii-ai-categorize:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./categorizer-data:/data</code></pre>
+                    <pre><code>docker compose up -d</code></pre>
+                    <p>Then open <code>http://localhost:3000</code>. You will be taken to the Settings page.</p>
+                    <img src="/docs/images/setup-docker.webp" alt="Docker Compose setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+                </div>
+
+                <div class="step">
+                    <span class="step-num">2</span> <strong>Connect to Firefly III</strong>
+                    <p style="margin-top:8px">
+                        In <strong>Settings &rarr; Firefly III Connection</strong>, enter your Firefly III URL and a
+                        Personal Access Token. To create a token, go to your Firefly III profile, open the
+                        <strong>OAuth</strong> tab, scroll to <strong>Personal Access Tokens</strong>, and click
+                        <strong>Create new token</strong>. Give it a name and copy the token — it is shown only once.
+                    </p>
+                    <p>Click <strong>Test connection</strong> to verify, then <strong>Save settings</strong>.</p>
+                    <img src="/docs/images/setup-pat.webp" alt="Firefly III Personal Access Token" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+                </div>
+
+                <div class="step">
+                    <span class="step-num">3</span> <strong>Configure an AI provider</strong>
+                    <p style="margin-top:8px">In <strong>Settings &rarr; AI Provider</strong>, choose a provider and enter your API key.</p>
+                    <ul>
+                        <li><strong>OpenAI</strong> — create a key at <a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com/api-keys</a>. Default model: <code>gpt-4o-mini</code>.</li>
+                        <li><strong>Google Gemini</strong> — get a key at <a href="https://aistudio.google.com" target="_blank">aistudio.google.com</a>. Default model: <code>gemini-2.5-flash</code>.</li>
+                        <li><strong>DeepSeek</strong> — create a key at <a href="https://platform.deepseek.com" target="_blank">platform.deepseek.com</a>. Default model: <code>deepseek-chat</code>.</li>
+                        <li><strong>Local (Ollama)</strong> — select OpenAI as the provider, set the <strong>Base URL</strong> to your Ollama endpoint (e.g. <code>http://localhost:11434/v1</code>), leave the API key blank, and set the model name.</li>
+                    </ul>
+                    <p>Click <strong>Save settings</strong> when done.</p>
+                    <img src="/docs/images/setup-provider.webp" alt="AI provider settings" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+                </div>
+
+                <div class="step">
+                    <span class="step-num">4</span> <strong>Set up the Firefly III webhook</strong>
+                    <p style="margin-top:8px">
+                        In Firefly III, go to <strong>Automation &rarr; Webhooks</strong> and click
+                        <strong>Create new webhook</strong>. Set the URL to
+                        <code>http://&lt;host&gt;:3000/webhook</code> and save.
+                    </p>
+                    <p>
+                        <strong>Note:</strong> Only withdrawal transactions without an existing category are processed.
+                        All other events are acknowledged and ignored.
+                    </p>
+                    <img src="/docs/images/setup-webhook.webp" alt="Firefly III webhook setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+                </div>
+
+                <div class="step">
+                    <span class="step-num">5</span> <strong>(Optional) Enable destination account matching</strong>
+                    <p style="margin-top:8px">
+                        In <strong>Settings &rarr; Behaviour</strong>, check <strong>Set destination account automatically</strong>.
+                        When enabled, the AI will also attempt to match or create an expense account (payee) for each
+                        withdrawal processed via webhook. On the Transactions page you can always choose whether to
+                        classify categories, set destinations, or both — regardless of this setting.
+                    </p>
+                </div>
+
+                <!-- ═══════════ USING THE APP ═══════════ -->
+                <h2 id="pages">Using the application</h2>
+
+                <h3>Jobs</h3>
+                <p>
+                    The <strong>Jobs</strong> tab shows a live feed of all classification activity. Each row shows the
+                    destination, description, amount, assigned category, and outcome. Click any row to expand and see
+                    the AI's reasoning, the raw prompt and response, and any assumptions it made.
+                </p>
+                <p>The summary bar at the top shows counts for each outcome.</p>
+                <img src="/docs/images/jobs_page.webp" alt="Jobs page" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+
+                <h3>Transactions</h3>
+                <p>
+                    The <strong>Transactions</strong> tab lets you browse all withdrawals. Use the date range and
+                    filters to narrow the list. Select one or more transactions, then use the
+                    <strong>Actions</strong> dropdown to:
+                </p>
+                <ul>
+                    <li><strong>Set Category</strong> — run the AI classifier to determine the best category.</li>
+                    <li><strong>Set Destination</strong> — run the AI to match or create an expense account.</li>
+                    <li><strong>Set Both</strong> — classify the category and match the destination in one pass.</li>
+                </ul>
+                <p>
+                    Use <strong>Select all</strong> to operate on every transaction in the current date range.
+                </p>
+                <p>
+                    Filters let you narrow by missing category, missing destination, a specific category or destination
+                    name (e.g. <code>(no name)</code>).
+                </p>
+                <img src="/docs/images/transactions_page.webp" alt="Transactions page" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+
+                <h3>Review</h3>
+                <p>
+                    The <strong>Review</strong> tab collects transactions the AI could not handle confidently.
+                    It shows groups for <em>Needs Review</em>, <em>AI Assumed</em>, and <em>Destination Assumed</em>.
+                    Each card has a category dropdown and a searchable destination account field.
+                    Click <strong>Apply</strong> to write your decisions back to Firefly III.
+                    Use <strong>Skip</strong> to defer a group to the end of the queue.
+                </p>
+                <p>
+                    The <strong>Convert to Transfers</strong> section shows withdrawals miscategorised as "Transfers".
+                    Select a destination asset account and click <strong>Convert to Transfer</strong> to replace the
+                    withdrawal with a proper transfer.
+                </p>
+                <p>The Review tab auto-refreshes every 30 seconds while you are on it.</p>
+                <img src="/docs/images/review_page.webp" alt="Review page" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+
+                <h3>Categories</h3>
+                <p>
+                    The <strong>Categories</strong> tab shows all categories from Firefly III that are visible to the AI.
+                    Categories with notes show their descriptions. The "Transfers" category is highlighted — transactions
+                    assigned to it are flagged for conversion on the Review page.
+                </p>
+                <img src="/docs/images/categories_page.webp" alt="Categories page" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+
+                <h3>Accounts</h3>
+                <p>
+                    The <strong>Accounts</strong> tab shows your expense accounts from Firefly III. These are the
+                    accounts the AI can match payees against when destination matching is active. You can refresh
+                    the list with the button in the top-right corner.
+                </p>
+
+                <h3>Settings</h3>
+                <p>
+                    The <strong>Settings</strong> tab is where you configure everything. Changes are saved to disk
+                    and take effect immediately without restarting. The <strong>Behaviour</strong> section lets you
+                    customize the tag prefix, provide additional context to the AI (e.g. "I have no business expenses"),
+                    and toggle destination matching. The <strong>Advanced</strong> section exposes tuning parameters
+                    for history context, worker concurrency, and batch throughput.
+                </p>
+                <img src="/docs/images/settings_page.webp" alt="Settings page" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
+
+                <!-- ═══════════ THREE-OUTCOME MODEL ═══════════ -->
+                <h2 id="outcomes">The three-outcome classification model</h2>
+                <p>Every classification produces one of three outcomes:</p>
+
+                <div class="docs-outcome">
+                    <div class="outcome-classified">
+                        <strong><i class="fa fa-check-circle"></i> CLASSIFIED</strong><br>
+                        The AI is confident. The category is set and the transaction is tagged
+                        <code>&lt;prefix&gt;:classified</code>.
+                    </div>
+                    <div class="outcome-assumed">
+                        <strong><i class="fa fa-question-circle"></i> ASSUMED</strong><br>
+                        The AI is unsure but applies a conservative default. The category is set, the transaction is
+                        tagged <code>&lt;prefix&gt;:assumed</code>, and the AI's assumption is written to the notes.
+                        These appear on the Review page for confirmation.
+                    </div>
+                    <div class="outcome-review">
+                        <strong><i class="fa fa-flag-o"></i> NEEDS REVIEW</strong><br>
+                        The AI cannot classify this transaction. No category is set. The transaction is tagged
+                        <code>&lt;prefix&gt;:needs-review</code> and appears on the Review page for manual
+                        categorization.
+                    </div>
+                </div>
+
+                <p>
+                    The AI follows a conservative principle: when in doubt between two categories, it picks the one
+                    that is less favourable to you (e.g. personal over business expense). This way an incorrect
+                    ASSUMED classification does not mistakenly claim a deduction.
+                </p>
+
+                <p>
+                    When destination matching is enabled, the destination confidence is <strong>independent</strong> of
+                    the category confidence. A transaction can be CLASSIFIED for its category but ASSUMED for its
+                    destination — or vice versa.
+                </p>
+
+                <!-- ═══════════ DESTINATION MATCHING ═══════════ -->
+                <h2 id="destination">Destination account matching</h2>
+                <p>
+                    When destination matching is active, the AI also determines the expense account (payee) for each
+                    withdrawal:
+                </p>
+                <ul>
+                    <li>
+                        <strong>MATCH</strong> — the AI finds an existing expense account that corresponds to the
+                        merchant and links the transaction to it.
+                    </li>
+                    <li>
+                        <strong>CREATE</strong> — the AI is confident a new account is needed and creates it in
+                        Firefly III automatically. CREATE is only attempted when the destination confidence is
+                        CLASSIFIED.
+                    </li>
+                </ul>
+                <p>
+                    On the <strong>Review</strong> page, each review card includes a searchable destination account
+                    field. Typing a name that does not match any existing account shows a <strong>NEW</strong> badge,
+                    indicating a new expense account will be created when you apply.
+                </p>
+                <p>
+                    The <strong>Convert to Transfers</strong> section shows transactions categorized as
+                    "Transfers". These are withdrawals that should actually be transfers between your own asset
+                    accounts. Select the destination asset account and the categorizer converts the withdrawal into
+                    a proper transfer, showing the source account so you can verify the direction of the transfer.
+                </p>
+
+                <!-- ═══════════ BATCH OPERATIONS ═══════════ -->
+                <h2 id="batch">Batch &amp; transaction operations</h2>
+                <p>
+                    The <strong>Transactions</strong> page is the central place for bulk operations:
+                </p>
+                <ul>
+                    <li>Filter by date range, missing category, missing destination, or a specific category/destination name.</li>
+                    <li>Select individual transactions, a full page, or <strong>all</strong> transactions in the current period.</li>
+                    <li>Use the <strong>Actions</strong> dropdown to run the AI on the selection with your choice of category-only, destination-only, or both.</li>
+                    <li>Monitor progress on the <strong>Jobs</strong> tab — each transaction becomes a job tracked in real time.</li>
+                </ul>
+
+                <p>
+                    You can also run a one-off batch from the command line:
+                </p>
+                <pre><code>./firefly-ai-categorize --batch</code></pre>
+                <p>This classifies all uncategorised withdrawals and exits without starting the web server.</p>
+
+                <!-- ═══════════ ARCHITECTURE ═══════════ -->
+                <h2 id="architecture">How it works</h2>
+                <pre style="font-size:13px;line-height:1.6"><code>POST /webhook  (Firefly III sends new transaction)
+        │
+        ▼
+  Validate: withdrawal, no existing category
+        │
+        ▼
+  Fetch history: recent categorised transactions (few-shot examples)
+        │
+        ▼
+  Fetch categories from Firefly III
+        │
+        ▼
+  (Optional) Fetch expense accounts (destination matching)
+        │
+        ▼
+  Send to LLM with three-outcome prompt
+        │
+        ├── CLASSIFIED    → set category + tag ":classified"
+        │                    └── destination → MATCH existing or CREATE new
+        ├── ASSUMED       → set category + tag ":assumed" + assumption
+        │                    └── destination → MATCH existing or CREATE new
+        └── NEEDS_REVIEW  → tag ":needs-review", no category set
+                             └── destination → may still be assigned</code></pre>
+
+                <p>
+                    Results are written back to Firefly III with <code>fire_webhooks: false</code> to prevent
+                    re-triggering. When destination matching is enabled, the flow also fetches expense accounts
+                    and the LLM attempts to match or create a destination (expense) account alongside the category.
+                    Destination confidence is independent of category confidence — a transaction can be CLASSIFIED
+                    for its category but ASSUMED for its destination, or vice versa.
+                </p>
+
+                <p>
+                    Repeated transactions from the same merchant benefit from <strong>history-based matching</strong>:
+                    when enough past transactions agree on the same category and destination, the AI call is
+                    skipped entirely. This reduces latency and API costs for recurring payments.
+                </p>
+
+                <p>
+                    <strong>Batch mode:</strong> Run <code>./firefly-ai-categorize --batch</code> to classify all
+                    uncategorised withdrawals and exit without starting the web server. Use the
+                    <strong>Transactions</strong> tab in the UI for selective batch operations with control over
+                    whether to classify categories, set destinations, or both.
+                </p>
+
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div><!-- /tab-help -->
+
+            </section>
+        </div><!-- /content-wrapper -->
+
+        <!-- ═══════════════════════ FOOTER ══════════════════════════ -->
+        <footer class="main-footer">
+            <strong><a href="https://github.com/firefly-iii/firefly-iii">Firefly III</a></strong>
+            AI Categorizer &mdash; automated transaction classification.
+        </footer>
+
+    </div><!-- /wrapper -->
+
+    <!-- ═══════════════════════ CONFIRM MODAL ══════════════════════════ -->
+    <div class="modal fade" id="confirmModal" tabindex="-1" role="dialog">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+                    <h4 class="modal-title" id="modal-title">Confirm</h4>
+                </div>
+                <div class="modal-body">
+                    <p id="modal-body-text"></p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">
+                        <i class="fa fa-times"></i> Cancel
+                    </button>
+                    <button type="button" class="btn btn-primary" id="modal-confirm-btn">
+                        <i class="fa fa-check"></i> Confirm
+                    </button>
+                </div>
             </div>
-            <div><strong>Destination name:</strong> <span>${job.data?.destinationName || ''}</span></div>
-            <div><strong>Description:</strong> <span>${job.data?.description || ''}</span>
-            <div><strong>Guessed category:</strong> <span>${job.data?.category ? job.data.category : '<em>Not yet classified</em>'}</span>
-            </div>
-            ${ job.data?.prompt ? `<div><strong>Prompt:</strong><br>
-                <details>
-                    <summary>Show</summary>
-                    <pre>${job.data.prompt}</pre>
-                </details>
-            </div>` : ''}
-            ${ job.data?.response ? `<div><strong>Open AI's response:</strong>
-                 <details>
-                    <summary>Show</summary>
-                    <pre>${job.data.response}</pre>
-                 </details>
-            </div>` : ''}
-        </article>`
-    }
-</script>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/2.2.4/jquery.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/admin-lte/2.4.18/js/adminlte.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
+    <script src="/app.js"></script>
 </body>
+
 </html>
