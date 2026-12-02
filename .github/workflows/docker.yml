@@ -3,17 +3,49 @@ name: Publish Docker image
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   release:
     types: [published]
 
 jobs:
-  push:
+  publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version for main
+        id: version
+        if: github.ref == 'refs/heads/main'
+        uses: PaulHatch/semantic-version@v5.4.0
+        with:
+          tag_prefix: v
+          major_pattern: "BREAKING CHANGE:"
+          minor_pattern: "/^feat(\\([^)]+\\))?:/"
+          bump_each_commit: true
+
+      - name: Create Git version tag
+        if: github.ref == 'refs/heads/main'
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.version_tag }}
+        run: |
+          if [[ ! "$VERSION_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a full semantic version tag, got '$VERSION_TAG'"
+            exit 1
+          fi
+          if existing_commit=$(git rev-parse --verify --quiet "refs/tags/$VERSION_TAG^{commit}"); then
+            if [[ "$existing_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Git tag $VERSION_TAG already points to another commit"
+              exit 1
+            fi
+          else
+            git tag "$VERSION_TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$VERSION_TAG"
+          fi
 
       - uses: docker/login-action@v3
         with:
@@ -23,13 +55,18 @@ jobs:
 
       - uses: docker/metadata-action@v5
         id: meta
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index,manifest
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{version}},prefix=v,priority=850,value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}},value=${{ steps.version.outputs.version }}
+            type=sha,format=long
 
       - uses: docker/setup-qemu-action@v3
 
@@ -42,3 +79,4 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
