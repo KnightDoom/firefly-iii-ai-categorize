@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,12 +28,16 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 	updates := make(chan update, 3)
 	prompts := make(chan string, 3)
 	allowStarbucks := make(chan struct{})
-	transaction := func(id, description, category string) string {
+	var savedStarbucks atomic.Bool
+	transaction := func(id, description, category string, tags ...string) string {
 		name := ""
 		if category == "1" {
 			name = "Rideshare"
+		} else if category == "2" {
+			name = "Coffee"
 		}
-		return fmt.Sprintf(`{"id":%q,"attributes":{"transactions":[{"transaction_journal_id":%q,"type":"withdrawal","description":%q,"destination_name":"Shared cash payee","amount":"15.25","category_id":%q,"category_name":%q}]}}`, id, id, description, category, name)
+		tagJSON, _ := json.Marshal(tags)
+		return fmt.Sprintf(`{"id":%q,"attributes":{"transactions":[{"transaction_journal_id":%q,"type":"withdrawal","description":%q,"destination_name":"Shared cash payee","amount":"15.25","category_id":%q,"category_name":%q,"tags":%s}]}}`, id, id, description, category, name, tagJSON)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -41,13 +46,23 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&result); err != nil {
 				t.Error(err)
 			}
+			if r.URL.Path == "/api/v1/transactions/20" && len(result.Splits) == 1 && result.Splits[0].CategoryID == "2" {
+				savedStarbucks.Store(true)
+			}
 			updates <- result
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/api/v1/categories":
 			fmt.Fprint(w, `{"data":[{"id":"1","attributes":{"name":"Rideshare"}},{"id":"2","attributes":{"name":"Coffee"}}]}`)
 		case r.URL.Path == "/api/v1/transactions":
-			fmt.Fprintf(w, `{"data":[%s,%s,%s,%s]}`, transaction("10", "Uber", "1"), transaction("11", "Lyft", "1"),
-				transaction("12", "Local cafe", "1"), transaction("13", "Local cafe", "1"))
+			history := []string{
+				transaction("10", "Uber", "1"), transaction("11", "Lyft", "1"),
+				transaction("12", "Local cafe", "1"), transaction("13", "Local cafe", "1"),
+				transaction("24", "Starbucks Coffee", "1", "ai:assumed"),
+			}
+			if savedStarbucks.Load() {
+				history = append(history, transaction("20", "Starbucks Coffee", "2", "ai:classified"))
+			}
+			fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(history, ","))
 		case r.URL.Path == "/api/v1/transactions/20":
 			fmt.Fprintf(w, `{"data":%s}`, transaction("20", "Starbucks Coffee", ""))
 		case r.URL.Path == "/api/v1/transactions/21":
@@ -77,7 +92,7 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 	defer server.Close()
 
 	cfg := &config.Config{FireflyURL: server.URL, FireflyToken: "test", AIProvider: "openai", OpenAIKey: "test",
-		TagPrefix: "ai", HistoryContextLimit: 5}
+		TagPrefix: "ai", HistoryContextLimit: 5, HistoryCacheTTL: time.Minute}
 	path := filepath.Join(t.TempDir(), "config.json")
 	store, err := config.NewStore(path)
 	if err != nil {
@@ -99,7 +114,7 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 		}
 		return h
 	}
-	run := func(h *Handler, id string, forced bool) {
+	run := func(h *Handler, id string, forced bool) *job.Job {
 		t.Helper()
 		txn, err := h.getFC().GetTransaction(context.Background(), id)
 		if err != nil {
@@ -112,6 +127,8 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 		if err := h.getPipe().RunWithOptions(context.Background(), &j, txn, pipeline.RunOptions{ClassifyCategory: true, IgnoreCategoryHistory: forced}); err != nil {
 			t.Fatal(err)
 		}
+		finished, _ := reg.Get(j.ID)
+		return finished
 	}
 	assertUpdate := func(applyRules bool) {
 		t.Helper()
@@ -205,6 +222,14 @@ func TestCategoryCorrectionAndResubmission(t *testing.T) {
 		t.Fatalf("expected one retry prompt, got %d", len(prompts))
 	}
 	<-prompts
+	for _, app := range []*Handler{h, load()} {
+		matched := run(app, "21", false)
+		assertUpdate(true)
+		if matched.Category != "Coffee" || matched.RawPrompt != "" || len(prompts) != 0 ||
+			!strings.Contains(matched.Reason, "a previous transaction with the same description") {
+			t.Fatalf("expected a match from one confident Starbucks transaction, got %+v", matched)
+		}
+	}
 	run(h, "22", true)
 	assertUpdate(true)
 	select {

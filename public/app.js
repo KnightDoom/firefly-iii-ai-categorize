@@ -163,6 +163,22 @@ applyTheme();
 })();
 
 // ─── Jobs ──────────────────────────────────────────────────────────────────
+function visibleJobColumnCount() {
+    var headers = document.querySelectorAll('#job-table thead th');
+    return Array.from(headers).filter(function (header) {
+        return getComputedStyle(header).display !== 'none';
+    }).length;
+}
+
+function resizeJobDetails() {
+    var cells = document.querySelectorAll('.job-detail-row > td, #job-empty-row > td');
+    if (!cells.length) return;
+    var count = visibleJobColumnCount();
+    cells.forEach(function (cell) { cell.colSpan = count; });
+}
+window.addEventListener('resize', resizeJobDetails);
+resizeJobDetails();
+
 function renderJobTable() {
     var tbody = document.getElementById('job-tbody');
     tbody.innerHTML = '';
@@ -170,7 +186,7 @@ function renderJobTable() {
         return new Date(b.created_at) - new Date(a.created_at);
     });
     if (!sorted.length) {
-        tbody.innerHTML = '<tr id="job-empty-row"><td colspan="7" class="text-center text-muted" style="padding:40px 0">'
+        tbody.innerHTML = '<tr id="job-empty-row"><td colspan="' + visibleJobColumnCount() + '" class="text-center text-muted" style="padding:40px 0">'
             + '<i class="fa fa-inbox fa-3x" style="display:block;margin-bottom:10px;opacity:.3"></i>'
             + 'No jobs yet &mdash; waiting for webhooks or run a batch.</td></tr>';
     } else {
@@ -211,7 +227,7 @@ function buildJobRow(j) {
         + '<td class="text-right hidden-sm hidden-xs">' + amount + '</td>'
         + '<td>' + (j.category ? '<span class="label label-default">' + esc(j.category) + '</span>' : '<span class="text-muted">&mdash;</span>') + '</td>'
         + '<td><span class="label ' + lbl.cls + '">' + lbl.txt + '</span></td>'
-        + '<td class="text-right hidden-xs text-muted" style="font-size:12px;white-space:nowrap">' + t + '</td>';
+        + '<td class="text-right hidden-xs text-muted" style="font-size:12px">' + t + '</td>';
     return tr;
 }
 
@@ -232,7 +248,7 @@ function toggleDetail(id) {
     tr.id = 'detail-' + id;
     tr.className = 'job-detail-row';
     tr.onclick = function (e) {e.stopPropagation();};
-    tr.innerHTML = '<td colspan="7"><div class="detail-inner">' + buildDetailInner(j) + '</div></td>';
+    tr.innerHTML = '<td colspan="' + visibleJobColumnCount() + '"><div class="detail-inner">' + buildDetailInner(j) + '</div></td>';
     mainRow.after(tr);
 }
 
@@ -255,9 +271,9 @@ function buildDetailInner(j) {
             + '</div>';
     }
     if (j.raw_prompt || j.raw_response) {
-        html += '<div class="row">';
-        if (j.raw_prompt) html += '<div class="col-md-6"><p class="text-muted" style="margin-bottom:4px;font-size:12px"><strong>Prompt</strong></p><pre class="detail-pre">' + esc(j.raw_prompt) + '</pre></div>';
-        if (j.raw_response) html += '<div class="col-md-6"><p class="text-muted" style="margin-bottom:4px;font-size:12px"><strong>Response</strong></p><pre class="detail-pre">' + esc(j.raw_response) + '</pre></div>';
+        html += '<div class="job-detail-panes">';
+        if (j.raw_prompt) html += '<div class="job-detail-pane"><p class="text-muted" style="margin-bottom:4px;font-size:12px"><strong>Prompt</strong></p><pre class="detail-pre">' + esc(j.raw_prompt) + '</pre></div>';
+        if (j.raw_response) html += '<div class="job-detail-pane"><p class="text-muted" style="margin-bottom:4px;font-size:12px"><strong>Response</strong></p><pre class="detail-pre">' + esc(j.raw_response) + '</pre></div>';
         html += '</div>';
     }
     if (!html) html = '<span class="text-muted">No details available yet.</span>';
@@ -417,7 +433,9 @@ function renderTxnTable(rows) {
         var date = r.date ? r.date.substring(0, 10) : '';
         var aiTag = aiTagLabel(r.tags);
         return '<tr' + cls + '>'
-            + '<td><input type="checkbox" data-id="' + r.id + '" ' + checked + ' onchange="toggleTxn(this,\'' + r.id + '\')"></td>'
+            + '<td><input type="checkbox" data-id="' + r.id + '" aria-label="Select '
+            + esc(r.description || r.destination_name || 'transaction ' + r.id) + '" '
+            + checked + ' onchange="toggleTxn(this,\'' + r.id + '\')"></td>'
             + '<td style="white-space:nowrap">' + esc(date) + '</td>'
             + '<td><strong>' + esc(trunc(r.destination_name, 32)) + '</strong></td>'
             + '<td class="text-muted hidden-xs">' + esc(trunc(r.description, 42)) + '</td>'
@@ -955,7 +973,7 @@ function renderDestReviewGroup(g) {
         + '<table class="table table-condensed" style="margin-bottom:6px">'
         + '<tbody>' + txnRows + '</tbody>'
         + '</table>'
-        + '<label style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
+        + '<label for="review-cat-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
         + '<i class="fa fa-bookmark-o"></i> Category</label>'
         + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
         + catOptions
@@ -964,7 +982,7 @@ function renderDestReviewGroup(g) {
             + '<input type="checkbox" id="review-remember-' + gi + '"> Remember for this description'
             + '</label></div>' : '')
         + '<div style="margin-top:8px" class="review-dest-container">'
-        + '<label style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
+        + '<label for="review-dest-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
         + '<i class="fa fa-building-o"></i> Destination Account'
         + ' <span style="font-weight:400;color:#848484">(expense / payee)</span></label>'
         + '<div style="display:flex;gap:6px;align-items:center">'
@@ -1010,6 +1028,7 @@ function renderTransferGroup(g) {
             + '<td style="white-space:nowrap;font-size:12px;padding:3px 6px">' + esc(date) + '</td>'
             + '<td class="text-right" style="font-size:12px;padding:3px 6px">' + amount + '</td>'
             + '<td style="padding:3px 6px;width:100%">'
+            + '<label class="sr-only" for="transfer-dest-' + gi + '-' + idx + '">Destination account for transaction ' + (idx + 1) + '</label>'
             + '<select class="form-control input-sm" id="transfer-dest-' + gi + '-' + idx + '"'
             + ' data-txn-id="' + esc(t.id) + '" onchange="updateTransferButtons()">'
             + '<option value="">— select —</option>'
@@ -1044,6 +1063,7 @@ function renderTransferGroup(g) {
         + '</table>'
         + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
         + '<div style="flex:1;min-width:180px">'
+        + '<label class="sr-only" for="transfer-dest-' + gi + '">Transfer destination account</label>'
         + '<select class="form-control input-sm" id="transfer-dest-' + gi + '" onchange="updateTransferButtons()">'
         + '<option value="">— select destination account —</option>'
         + '</select>'
@@ -1300,7 +1320,7 @@ function renderReviewGroup(g, isAssumed) {
             }).join('');
 
         destHtml = '<div style="margin-top:8px" class="review-dest-container">'
-            + '<label style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
+            + '<label for="review-dest-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
             + '<i class="fa fa-building-o"></i> Destination Account'
             + ' <span style="font-weight:400;color:#848484">(expense / payee)</span></label>'
             + '<div style="display:flex;gap:6px;align-items:center">'
@@ -1334,7 +1354,7 @@ function renderReviewGroup(g, isAssumed) {
         + '<table class="table table-condensed" style="margin-bottom:6px">'
         + '<tbody>' + txnRows + '</tbody>'
         + '</table>'
-        + '<label style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
+        + '<label for="review-cat-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
         + '<i class="fa fa-bookmark-o"></i> Category</label>'
         + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
         + catOptions

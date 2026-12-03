@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/admin-lte/2.4.18/css/AdminLTE.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css">
     <link rel="stylesheet" href="/lightmode.css">
-    <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/app.css?v=2">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:400&display=swap">
 
 </head>
@@ -220,10 +220,10 @@
                                                 <th style="width:18px"></th>
                                                 <th>Destination</th>
                                                 <th class="hidden-xs">Description</th>
-                                                <th class="text-right hidden-sm hidden-xs">Amount</th>
+                                                <th class="job-amount-column text-right hidden-sm hidden-xs">Amount</th>
                                                 <th>Category</th>
-                                                <th>Outcome</th>
-                                                <th class="hidden-xs text-right">Time</th>
+                                                <th class="job-outcome-column">Outcome</th>
+                                                <th class="job-time-column hidden-xs text-right">Time</th>
                                             </tr>
                                         </thead>
                                         <tbody id="job-tbody">
@@ -254,22 +254,21 @@
                                 </div>
                                 <div class="box-body">
                                     <div class="row txn-filter-row">
-                                        <div class="col-sm-3 col-md-2">
-                                            <label style="font-size:12px;font-weight:600;display:block">Date
-                                                range</label>
+                                        <div class="col-sm-3 col-md-2" role="group" aria-labelledby="txn-date-range-heading">
+                                            <span id="txn-date-range-heading" style="font-size:12px;font-weight:600;display:block">Date range</span>
                                             <div class="input-group input-group-sm">
-                                                <span class="input-group-addon">From</span>
+                                                <label class="input-group-addon" for="txn-start">From</label>
                                                 <input type="text" class="form-control" id="txn-start"
                                                     placeholder="YYYY-MM-DD" readonly>
                                             </div>
                                             <div class="input-group input-group-sm" style="margin-top:4px">
-                                                <span class="input-group-addon">To</span>
+                                                <label class="input-group-addon" for="txn-end">To</label>
                                                 <input type="text" class="form-control" id="txn-end"
                                                     placeholder="YYYY-MM-DD" readonly>
                                             </div>
                                         </div>
                                         <div class="col-sm-3 col-md-2">
-                                            <label style="font-size:12px;font-weight:600;display:block">Category</label>
+                                            <label for="txn-filter-category" style="font-size:12px;font-weight:600;display:block">Category</label>
                                             <select class="form-control input-sm" id="txn-filter-category"
                                                 onchange="loadTransactions()">
                                                 <option value="">— all —</option>
@@ -283,7 +282,7 @@
                                             </div>
                                         </div>
                                         <div class="col-sm-3 col-md-2">
-                                            <label
+                                            <label for="txn-filter-dest"
                                                 style="font-size:12px;font-weight:600;display:block">Destination</label>
                                             <input type="text" class="form-control input-sm" id="txn-filter-dest"
                                                 placeholder="e.g. Amazon, (no name)…" onchange="loadTransactions()">
@@ -296,7 +295,7 @@
                                             </div>
                                         </div>
                                         <div class="col-sm-3 col-md-2">
-                                            <label style="font-size:12px;font-weight:600;display:block">&nbsp;</label>
+                                            <div style="height:22px" aria-hidden="true"></div>
                                             <button type="button" class="btn btn-default btn-sm"
                                                 onclick="loadTransactions()" style="margin-bottom:8px">
                                                 <i class="fa fa-refresh"></i> Load
@@ -354,6 +353,7 @@
                                             <tr>
                                                 <th style="width:18px">
                                                     <input type="checkbox" id="txn-select-all"
+                                                        aria-label="Select all transactions on this page"
                                                         onchange="toggleSelectAll(this)">
                                                 </th>
                                                 <th>Date</th>
@@ -494,14 +494,14 @@
                                 <div class="box-body">
                                     <form class="form-horizontal">
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">Instance URL</label>
+                                            <label for="cfg-firefly-url" class="col-sm-4 control-label">Instance URL</label>
                                             <div class="col-sm-8">
                                                 <input type="url" class="form-control" id="cfg-firefly-url"
                                                     placeholder="https://firefly.example.com">
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">Personal Access Token</label>
+                                            <label for="cfg-firefly-token" class="col-sm-4 control-label">Personal Access Token</label>
                                             <div class="col-sm-8">
                                                 <input type="password" class="form-control" id="cfg-firefly-token"
                                                     placeholder="Leave blank to keep existing">
@@ -531,7 +531,7 @@
                                 <div class="box-body">
                                     <form class="form-horizontal">
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">Provider</label>
+                                            <label for="cfg-provider" class="col-sm-4 control-label">Provider</label>
                                             <div class="col-sm-8">
                                                 <select class="form-control" id="cfg-provider"
                                                     onchange="onProviderChange()">
@@ -544,7 +544,7 @@
 
                                         <div id="section-openai">
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <label for="cfg-openai-key" class="col-sm-4 control-label">API Key</label>
                                                 <div class="col-sm-8">
                                                     <input type="password" class="form-control" id="cfg-openai-key"
                                                         placeholder="Leave blank to keep existing">
@@ -555,14 +555,14 @@
                                                 </div>
                                             </div>
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">Model</label>
+                                                <label for="cfg-openai-model" class="col-sm-4 control-label">Model</label>
                                                 <div class="col-sm-8">
                                                     <input type="text" class="form-control" id="cfg-openai-model"
                                                         placeholder="gpt-4o-mini">
                                                 </div>
                                             </div>
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">
+                                                <label for="cfg-openai-base-url" class="col-sm-4 control-label">
                                                     Base URL
                                                     <small class="text-muted">(optional)</small>
                                                 </label>
@@ -577,7 +577,7 @@
 
                                         <div id="section-gemini" style="display:none">
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <label for="cfg-gemini-key" class="col-sm-4 control-label">API Key</label>
                                                 <div class="col-sm-8">
                                                     <input type="password" class="form-control" id="cfg-gemini-key"
                                                         placeholder="Leave blank to keep existing">
@@ -588,7 +588,7 @@
                                                 </div>
                                             </div>
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">Model</label>
+                                                <label for="cfg-gemini-model" class="col-sm-4 control-label">Model</label>
                                                 <div class="col-sm-8">
                                                     <input type="text" class="form-control" id="cfg-gemini-model"
                                                         placeholder="gemini-2.5-flash">
@@ -598,7 +598,7 @@
 
                                         <div id="section-deepseek" style="display:none">
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">API Key</label>
+                                                <label for="cfg-deepseek-key" class="col-sm-4 control-label">API Key</label>
                                                 <div class="col-sm-8">
                                                     <input type="password" class="form-control" id="cfg-deepseek-key"
                                                         placeholder="Leave blank to keep existing">
@@ -609,7 +609,7 @@
                                                 </div>
                                             </div>
                                             <div class="form-group">
-                                                <label class="col-sm-4 control-label">Model</label>
+                                                <label for="cfg-deepseek-model" class="col-sm-4 control-label">Model</label>
                                                 <div class="col-sm-8">
                                                     <input type="text" class="form-control" id="cfg-deepseek-model"
                                                         placeholder="deepseek-chat">
@@ -631,7 +631,7 @@
                                 <div class="box-body">
                                     <form class="form-horizontal">
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">Tag prefix</label>
+                                            <label for="cfg-tag-prefix" class="col-sm-4 control-label">Tag prefix</label>
                                             <div class="col-sm-4">
                                                 <input type="text" class="form-control" id="cfg-tag-prefix"
                                                     placeholder="ai">
@@ -644,7 +644,7 @@
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">
+                                            <label for="cfg-custom-context" class="col-sm-4 control-label">
                                                 Additional context
                                                 <small class="text-muted">(optional)</small>
                                             </label>
@@ -676,7 +676,7 @@
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-4 control-label">Review search engine</label>
+                                            <label for="cfg-search-engine" class="col-sm-4 control-label">Review search engine</label>
                                             <div class="col-sm-4">
                                                 <select class="form-control" id="cfg-search-engine">
                                                     <option value="">Disabled</option>
@@ -708,7 +708,7 @@
                                 <div class="box-body" style="display:none">
                                     <form class="form-horizontal">
                                         <div class="form-group">
-                                            <label class="col-sm-5 control-label">History context limit</label>
+                                            <label for="cfg-history-context-limit" class="col-sm-5 control-label">History context limit</label>
                                             <div class="col-sm-3">
                                                 <input type="number" class="form-control" id="cfg-history-context-limit"
                                                     min="1" max="50" placeholder="5">
@@ -724,7 +724,7 @@
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-5 control-label">History lookback days</label>
+                                            <label for="cfg-history-lookback-days" class="col-sm-5 control-label">History lookback days</label>
                                             <div class="col-sm-3">
                                                 <input type="number" class="form-control" id="cfg-history-lookback-days"
                                                     min="1" placeholder="90">
@@ -739,7 +739,7 @@
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-5 control-label">
+                                            <label for="cfg-worker-concurrency" class="col-sm-5 control-label">
                                                 Webhook concurrency
                                                 <small class="text-muted label label-default"
                                                     style="font-size:10px;vertical-align:middle">restart</small>
@@ -758,7 +758,7 @@
                                             </div>
                                         </div>
                                         <div class="form-group">
-                                            <label class="col-sm-5 control-label">
+                                            <label for="cfg-batch-concurrency" class="col-sm-5 control-label">
                                                 Batch concurrency
                                                 <small class="text-muted label label-default"
                                                     style="font-size:10px;vertical-align:middle">restart</small>
@@ -863,7 +863,6 @@
       - ./categorizer-data:/data</code></pre>
                     <pre><code>docker compose up -d</code></pre>
                     <p>Then open <code>http://localhost:3000</code>. You will be taken to the Settings page.</p>
-                    <img src="/docs/images/setup-docker.webp" alt="Docker Compose setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -875,7 +874,6 @@
                         <strong>Create new token</strong>. Give it a name and copy the token — it is shown only once.
                     </p>
                     <p>Click <strong>Test connection</strong> to verify, then <strong>Save settings</strong>.</p>
-                    <img src="/docs/images/setup-pat.webp" alt="Firefly III Personal Access Token" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -888,7 +886,6 @@
                         <li><strong>Local (Ollama)</strong> — select OpenAI as the provider, set the <strong>Base URL</strong> to your Ollama endpoint (e.g. <code>http://localhost:11434/v1</code>), leave the API key blank, and set the model name.</li>
                     </ul>
                     <p>Click <strong>Save settings</strong> when done.</p>
-                    <img src="/docs/images/setup-provider.webp" alt="AI provider settings" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -902,7 +899,6 @@
                         <strong>Note:</strong> Only withdrawal transactions without an existing category are processed.
                         All other events are acknowledged and ignored.
                     </p>
-                    <img src="/docs/images/setup-webhook.webp" alt="Firefly III webhook setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -1187,7 +1183,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/3.3.7/js/bootstrap.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/admin-lte/2.4.18/js/adminlte.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js"></script>
-    <script src="/app.js"></script>
+    <script src="/app.js?v=3"></script>
 </body>
 
 </html>

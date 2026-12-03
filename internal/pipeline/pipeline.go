@@ -24,9 +24,9 @@ const categoryTTL = 5 * time.Minute
 // confident history-based match (larger than the AI prompt context limit).
 const historyMatchLookup = 20
 
-// historyMatchMinCount is the minimum number of agreeing past transactions
-// required to skip the AI call and auto-classify from history.
-const historyMatchMinCount = 2
+// destinationHistoryMinCount is the minimum number of agreeing past transactions
+// required to match a destination account from history.
+const destinationHistoryMinCount = 2
 
 // historyMatchMaxRatio is the maximum ratio between the new transaction amount
 // and a historical amount for the two to be considered "same ballpark".
@@ -145,9 +145,13 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 				break
 			}
 			if historyCategory == c.Name {
+				reason := "Auto-matched from a previous transaction with the same description."
+				if count > 1 {
+					reason = fmt.Sprintf("Auto-matched from %d previous transactions with the same description.", count)
+				}
 				outcome = firefly.UpdateOutcome{
 					Outcome: string(classifier.Classified), CategoryID: c.ID, Category: c.Name,
-					Reason: fmt.Sprintf("Auto-matched from %d previous transactions with the same description.", count),
+					Reason: reason,
 				}
 			}
 		}
@@ -286,11 +290,18 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 		finishedOutcome = string(classifier.Classified)
 		finishedReason = "Destination matching completed."
 	}
-	if outcome.CategoryID != "" || outcome.DestinationID != "" {
+	category := outcome.Category
+	uncertainCategory := outcome.Outcome == string(classifier.Assumed) || outcome.Outcome == string(classifier.NeedsReview)
+	if outcome.CategoryID == "" {
+		category = first.CategoryName
+		uncertainCategory = uncertainCategory || p.firefly.CategoryNeedsReview(first)
+	}
+	if category != "" || outcome.DestinationID != "" {
 		p.cache.Append(classifier.HistoricalEntry{
 			TransactionID:        transactionID,
 			Description:          first.Description,
-			CategoryName:         outcome.Category,
+			CategoryName:         category,
+			UncertainCategory:    uncertainCategory,
 			GroupKey:             descriptionKey,
 			Amount:               derefAmount(transactionAmount),
 			DestinationAccountID: outcome.DestinationID,
@@ -302,37 +313,24 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 	return nil
 }
 
-// tryHistoryMatch returns the best category from history if at least
-// historyMatchMinCount entries agree on it with no tie from another category.
+// tryHistoryMatch reuses a category if at least one confident entry matches
+// and the other confident entries agree.
 func tryHistoryMatch(history []classifier.HistoricalEntry) (category string, count int) {
-	votes := make(map[string]int)
 	for _, h := range history {
-		if h.CategoryName == "" {
+		if h.CategoryName == "" || h.UncertainCategory {
 			continue
 		}
-		votes[h.CategoryName]++
-	}
-
-	best, bestCount := "", 0
-	for cat, n := range votes {
-		if n > bestCount {
-			best, bestCount = cat, n
-		}
-	}
-	if bestCount < historyMatchMinCount {
-		return "", 0
-	}
-	// Reject ties: another category must not have an equal vote count.
-	for cat, n := range votes {
-		if cat != best && n >= bestCount {
+		if category != "" && category != h.CategoryName {
 			return "", 0
 		}
+		category = h.CategoryName
+		count++
 	}
-	return best, bestCount
+	return category, count
 }
 
 // tryDestinationHistoryMatch returns the best destination account ID from history
-// if at least historyMatchMinCount entries agree on it with no tie. Amounts must be in the same ballpark when known.
+// if enough entries agree on it with no tie. Amounts must be in the same ballpark when known.
 func tryDestinationHistoryMatch(history []classifier.HistoricalEntry, amount *float64) (accountID string, count int) {
 	votes := make(map[string]int)
 	for _, h := range history {
@@ -355,7 +353,7 @@ func tryDestinationHistoryMatch(history []classifier.HistoricalEntry, amount *fl
 			best, bestCount = id, n
 		}
 	}
-	if bestCount < historyMatchMinCount {
+	if bestCount < destinationHistoryMinCount {
 		return "", 0
 	}
 	for id, n := range votes {

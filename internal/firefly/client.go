@@ -49,6 +49,11 @@ func (c *Client) NeedsInitialClassification(s Split) bool {
 	return true
 }
 
+// CategoryNeedsReview reports whether Firefly has flagged the category as uncertain.
+func (c *Client) CategoryNeedsReview(s Split) bool {
+	return contains(s.Tags, c.tagPrefix+":assumed") || contains(s.Tags, c.tagPrefix+":needs-review")
+}
+
 func (c *Client) lockTransaction(id string) func() {
 	var hash uint32
 	for i := range id {

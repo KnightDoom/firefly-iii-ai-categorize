@@ -5,6 +5,32 @@ body,
 }
 
 /* Job table */
+#job-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+#job-table .job-amount-column {
+    width: 12ch;
+}
+
+#job-table .job-outcome-column {
+    width: 12ch;
+}
+
+#job-table .job-time-column {
+    width: 18ch;
+}
+
+#job-table td {
+    overflow-wrap: anywhere;
+}
+
+#job-table .label {
+    display: inline-block;
+    white-space: normal;
+}
+
 #job-table tbody tr {
     cursor: pointer;
 }
@@ -20,16 +46,24 @@ body,
 }
 
 .detail-inner {
-    /* Keep the expanded row out of the table's column sizing. */
-    contain: inline-size;
     padding: 14px 16px 14px 38px;
     border-bottom: 1px solid #f4f4f5;
+}
+
+.job-detail-panes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    gap: 12px;
+}
+
+.job-detail-pane {
+    min-width: 0;
 }
 
 pre.detail-pre {
     font-size: 11px;
     max-height: 180px;
-    overflow-y: auto;
+    overflow: auto;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     background: #f4f4f5;

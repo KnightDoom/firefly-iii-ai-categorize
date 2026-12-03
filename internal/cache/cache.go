@@ -110,6 +110,7 @@ func (c *Cache) ensureFresh(ctx context.Context) error {
 				TransactionID:        txn.ID,
 				Description:          s.Description,
 				CategoryName:         s.CategoryName,
+				UncertainCategory:    c.client.CategoryNeedsReview(s),
 				GroupKey:             classifier.DescriptionKey(s.Description),
 				Amount:               amount,
 				DestinationAccountID: s.DestinationID,

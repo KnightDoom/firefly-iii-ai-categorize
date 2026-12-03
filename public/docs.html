@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/admin-lte/2.4.18/css/AdminLTE.min.css">
     <link rel="stylesheet" href="/lightmode.css">
-    <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/app.css?v=2">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:400&display=swap">
 
     <style>
@@ -233,7 +233,7 @@
                     <li><strong>Three-outcome model</strong> — the AI tells you whether it is confident (CLASSIFIED), unsure (ASSUMED), or cannot classify (NEEDS REVIEW).</li>
                     <li><strong>Web UI dashboard</strong> — real-time job monitoring, transaction browser, review queue, and full settings management.</li>
                     <li><strong>Batch operations</strong> — classify all uncategorised withdrawals at once, or re-classify any selection of transactions.</li>
-                    <li><strong>History-aware classification</strong> — past categorised transactions are sent to the AI as examples. Transactions with the same description can be auto-matched without an AI call.</li>
+                    <li><strong>History-aware classification</strong> — a single confident classification can supply the category for a new transaction with the same description. If confident matches disagree, the AI evaluates the description again.</li>
                     <li><strong>Destination account matching</strong> — the AI can also set the expense account (payee) for each withdrawal, and transactions miscategorised as "Transfers" can be converted into real transfers.</li>
                     <li><strong>In-UI configuration</strong> — no need to restart; settings are saved through the web interface and persist across restarts.</li>
                 </ul>
@@ -260,7 +260,6 @@
       - ./categorizer-data:/data</code></pre>
                     <pre><code>docker compose up -d</code></pre>
                     <p>Then open <code>http://localhost:3000</code>. You will be taken to the Settings page.</p>
-                    <img src="/docs/images/setup-docker.webp" alt="Docker Compose setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -272,7 +271,6 @@
                         <strong>Create new token</strong>. Give it a name and copy the token — it is shown only once.
                     </p>
                     <p>Click <strong>Test connection</strong> to verify, then <strong>Save settings</strong>.</p>
-                    <img src="/docs/images/setup-pat.webp" alt="Firefly III Personal Access Token" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -285,7 +283,6 @@
                         <li><strong>Local (Ollama)</strong> — select OpenAI as the provider, set the <strong>Base URL</strong> to your Ollama endpoint (e.g. <code>http://localhost:11434/v1</code>), leave the API key blank, and set the model name.</li>
                     </ul>
                     <p>Click <strong>Save settings</strong> when done.</p>
-                    <img src="/docs/images/setup-provider.webp" alt="AI provider settings" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">
@@ -299,7 +296,6 @@
                         <strong>Note:</strong> Only withdrawal transactions without an existing category are processed.
                         All other events are acknowledged and ignored.
                     </p>
-                    <img src="/docs/images/setup-webhook.webp" alt="Firefly III webhook setup" style="display:none" onload="this.style.display=this.naturalWidth?'':'none'">
                 </div>
 
                 <div class="step">

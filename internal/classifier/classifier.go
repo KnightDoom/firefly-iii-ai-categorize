@@ -17,6 +17,7 @@ type HistoricalEntry struct {
 	TransactionID        string
 	Description          string
 	CategoryName         string
+	UncertainCategory    bool    // the category was assumed or flagged for review
 	GroupKey             string  // effective lookup key — destination name, or description when destination is blank
 	Amount               float64 // 0 means unknown; used for history-match confidence check
 	DestinationAccountID string  // expense account ID from a previous classification (empty if unknown)
