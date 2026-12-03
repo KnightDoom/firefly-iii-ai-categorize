@@ -20,6 +20,8 @@ body,
 }
 
 .detail-inner {
+    /* Keep the expanded row out of the table's column sizing. */
+    contain: inline-size;
     padding: 14px 16px 14px 38px;
     border-bottom: 1px solid #f4f4f5;
 }
@@ -28,6 +30,8 @@ pre.detail-pre {
     font-size: 11px;
     max-height: 180px;
     overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     background: #f4f4f5;
     border: none;
 }

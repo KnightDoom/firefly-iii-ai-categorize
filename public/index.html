@@ -330,7 +330,7 @@
                                             </button>
                                             <ul class="dropdown-menu dropdown-menu-right">
                                                 <li><a href="#" onclick="recategorizeSelected('classify');return false">
-                                                        <i class="fa fa-bookmark-o"></i> Set Category</a></li>
+                                                        <i class="fa fa-magic"></i> Reclassify Category</a></li>
                                                 <li><a href="#"
                                                         onclick="recategorizeSelected('destination');return false">
                                                         <i class="fa fa-building-o"></i> Set Destination</a></li>
@@ -1137,6 +1137,30 @@
     </div><!-- /wrapper -->
 
     <!-- ═══════════════════════ CONFIRM MODAL ══════════════════════════ -->
+    <div class="modal fade" id="manual-category-modal" tabindex="-1" role="dialog" aria-labelledby="manual-category-title">
+        <div class="modal-dialog">
+            <form class="modal-content" id="manual-category-form" onsubmit="saveManualCategory(event)">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span>&times;</span></button>
+                    <h4 class="modal-title" id="manual-category-title">Edit category</h4>
+                </div>
+                <div class="modal-body">
+                    <p id="manual-category-description"></p>
+                    <label for="manual-category-select">Category</label>
+                    <select class="form-control" id="manual-category-select" required></select>
+                    <div class="checkbox">
+                        <label><input type="checkbox" id="manual-category-remember"> Remember for transactions with the same description</label>
+                    </div>
+                    <p id="manual-category-error" class="text-danger" role="alert"></p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="manual-category-save">Save category</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div class="modal fade" id="confirmModal" tabindex="-1" role="dialog">
         <div class="modal-dialog">
             <div class="modal-content">

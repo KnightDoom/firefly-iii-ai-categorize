@@ -233,7 +233,7 @@
                     <li><strong>Three-outcome model</strong> — the AI tells you whether it is confident (CLASSIFIED), unsure (ASSUMED), or cannot classify (NEEDS REVIEW).</li>
                     <li><strong>Web UI dashboard</strong> — real-time job monitoring, transaction browser, review queue, and full settings management.</li>
                     <li><strong>Batch operations</strong> — classify all uncategorised withdrawals at once, or re-classify any selection of transactions.</li>
-                    <li><strong>History-aware classification</strong> — past categorised transactions are sent to the AI as examples. Repeated transactions from the same merchant are auto-matched without an AI call.</li>
+                    <li><strong>History-aware classification</strong> — past categorised transactions are sent to the AI as examples. Transactions with the same description can be auto-matched without an AI call.</li>
                     <li><strong>Destination account matching</strong> — the AI can also set the expense account (payee) for each withdrawal, and transactions miscategorised as "Transfers" can be converted into real transfers.</li>
                     <li><strong>In-UI configuration</strong> — no need to restart; settings are saved through the web interface and persist across restarts.</li>
                 </ul>
@@ -503,13 +503,14 @@
                 <p>
                     Results are written back to Firefly III with <code>fire_webhooks: false</code> to prevent
                     re-triggering. When destination matching is enabled, the flow also fetches expense accounts
-                    and includes destination assignment in the AI prompt.
+                    and sends a separate destination-matching request.
                 </p>
 
                 <p>
-                    Repeated transactions from the same merchant benefit from <strong>history-based matching</strong>:
-                    when enough past transactions agree on the same category (and destination), the AI call is
-                    skipped entirely. This reduces latency and API costs for recurring payments.
+                    Category matching uses the transaction description, including for cash accounts.
+                    Click a category in <strong>Transactions</strong> to change it and optionally remember your
+                    choice for the same description. <strong>Reclassify Category</strong> skips ordinary
+                    history and still uses saved choices.
                 </p>
 
                 <p style="margin-top:40px;text-align:center">

@@ -19,7 +19,7 @@ The original project is [bahuma20/firefly-iii-ai-categorize](https://github.com/
 - **Multiple AI providers.** Supports OpenAI (and any OpenAI-compatible endpoint such as Ollama or Azure OpenAI), Google Gemini, and DeepSeek — switchable from the settings page.
 - **Batch categorisation.** All uncategorised withdrawals can be classified in one operation from the UI or the command line.
 - **Three-outcome classification model.** Carried forward from the [openaccountants fork](https://github.com/openaccountants/firefly-iii-ai-categorize). The AI discloses its confidence level (`CLASSIFIED`, `ASSUMED`, `NEEDS_REVIEW`) rather than silently guessing or doing nothing.
-- **Transaction history context.** Past categorised transactions are sent to the model as few-shot examples, improving accuracy for recurring merchants. Repeated transactions from the same vendor are categorised automatically, skipping the AI calls entirely.
+- **Transaction history context.** Categorization uses the transaction description. Matching descriptions can supply examples or a category when enough past transactions agree.
 - **In-UI configuration.** All settings, including credentials, are saved through the web interface and persisted to disk across restarts. A custom context field lets you provide additional guidance to the AI (e.g., "I have no business expenses").
 - **Destination account matching.** When enabled, the AI matches withdrawals to existing expense accounts or creates new ones automatically, with independent confidence levels for category and destination. The Review page provides a searchable dropdown to correct or create destination accounts manually. Transactions miscategorised as "Transfers" can be converted into real asset-account transfers.
 - **Manual review workflow.** The Review tab groups unconfident classifications by merchant, with the AI's best guess pre-selected in a dropdown. Apply, skip, or correct per group — and when destination matching is on, set or create the payee alongside the category.
@@ -171,9 +171,10 @@ alongside the category. Destination confidence is independent of category
 confidence — a transaction can be CLASSIFIED for its category but ASSUMED for
 its destination, or vice versa.
 
-Repeated transactions from the same merchant benefit from **history-based
-matching**: when enough past transactions agree on the same category and
-destination, the AI call is skipped entirely, reducing latency and API costs.
+Click a category in **Transactions** to correct it. Select **Remember for transactions with the
+same description** to save your choice across restarts. Matching ignores differences in case and
+whitespace. **Reclassify Category** skips ordinary history and still uses saved choices.
+
 
 ---
 
@@ -251,7 +252,7 @@ All variables are optional. When they are absent, the server starts normally and
 
 ## Privacy
 
-Transaction descriptions, destination names, and amounts are sent to the configured AI provider. To keep data on-premises, set `OPENAI_BASE_URL` to a locally-hosted model via [Ollama](https://ollama.com/).
+Category requests send transaction descriptions. With optional destination matching enabled, separate destination requests can also send payee names and amounts. To keep data on-premises, set `OPENAI_BASE_URL` to a locally-hosted model via [Ollama](https://ollama.com/).
 
 ---
 

@@ -3,9 +3,11 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,11 +36,12 @@ const historyMatchMaxRatio = 2.0
 // Pipeline runs the classify-and-update flow for a single transaction.
 // It is shared by both the webhook handler and the batch runner.
 type Pipeline struct {
-	firefly    *firefly.Client
-	classifier classifier.Classifier
-	cache      *cache.Cache
-	registry   *job.Registry
-	contextN   int
+	firefly          *firefly.Client
+	classifier       classifier.Classifier
+	cache            *cache.Cache
+	registry         *job.Registry
+	contextN         int
+	categoryOverride func(string) string
 
 	destinationMatch bool
 
@@ -60,6 +63,7 @@ func New(
 	reg *job.Registry,
 	contextN int,
 	destinationMatch bool,
+	categoryOverride func(string) string,
 ) *Pipeline {
 	return &Pipeline{
 		firefly:          fc,
@@ -68,6 +72,7 @@ func New(
 		registry:         reg,
 		contextN:         contextN,
 		destinationMatch: destinationMatch,
+		categoryOverride: categoryOverride,
 	}
 }
 
@@ -78,8 +83,9 @@ func (p *Pipeline) DestinationMatchEnabled() bool {
 
 // RunOptions controls which parts of the pipeline execute.
 type RunOptions struct {
-	ClassifyCategory bool // if true, run category classification
-	MatchDestination bool // if true, run destination matching
+	ClassifyCategory      bool // if true, run category classification
+	MatchDestination      bool // if true, run destination matching
+	IgnoreCategoryHistory bool // forced reclassification still honors explicit overrides
 }
 
 // Run executes the full classification pipeline for a queued job.
@@ -99,167 +105,123 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 	slog.DebugContext(ctx, "classification job started", "job_id", j.ID, "transaction_id", transactionID,
 		"classify_category", opts.ClassifyCategory, "match_destination", opts.MatchDestination)
 
-	categories, err := p.getCategories(ctx)
-	if err != nil {
-		p.registry.SetFailed(j.ID, err.Error())
-		return fmt.Errorf("get categories: %w", err)
+	first := txn.Splits[0]
+	descriptionKey := classifier.DescriptionKey(first.Description)
+	amount, amountErr := strconv.ParseFloat(first.Amount, 64)
+	var transactionAmount *float64
+	if amountErr == nil {
+		transactionAmount = &amount
 	}
-
-	clCats := make([]classifier.Category, len(categories))
-	for i, c := range categories {
-		clCats[i] = classifier.Category{Name: c.Name, Notes: c.Notes}
+	overrideID := ""
+	if opts.ClassifyCategory && descriptionKey != "" && p.categoryOverride != nil {
+		overrideID = p.categoryOverride(descriptionKey)
+	}
+	var history []classifier.HistoricalEntry
+	if (opts.ClassifyCategory && overrideID == "" && !opts.IgnoreCategoryHistory) || opts.MatchDestination {
+		history = excludeTransaction(p.cache.GetHistory(ctx, descriptionKey, max(historyMatchLookup, p.contextN)+1), transactionID)
+	}
+	var outcome firefly.UpdateOutcome
+	var rawPrompts, rawResponses []string
+	record := func(result classifier.Result) {
+		rawPrompts = append(rawPrompts, result.RawPrompt)
+		rawResponses = append(rawResponses, result.RawResponse)
+	}
+	if opts.ClassifyCategory {
+		categories, err := p.getCategories(ctx)
+		if err != nil {
+			p.registry.SetFailed(j.ID, err.Error())
+			return fmt.Errorf("get categories: %w", err)
+		}
+		historyCategory, count := "", 0
+		if !opts.IgnoreCategoryHistory {
+			historyCategory, count = tryHistoryMatch(history)
+		}
+		for _, c := range categories {
+			if overrideID == c.ID && overrideID != "" {
+				outcome = firefly.UpdateOutcome{
+					Outcome: string(classifier.Classified), CategoryID: c.ID, Category: c.Name,
+					Reason: "Used your saved category for this description.", SkipRules: true,
+				}
+				break
+			}
+			if historyCategory == c.Name {
+				outcome = firefly.UpdateOutcome{
+					Outcome: string(classifier.Classified), CategoryID: c.ID, Category: c.Name,
+					Reason: fmt.Sprintf("Auto-matched from %d previous transactions with the same description.", count),
+				}
+			}
+		}
+		if descriptionKey == "" {
+			outcome = firefly.UpdateOutcome{Outcome: string(classifier.NeedsReview), Reason: "The transaction has no description."}
+		}
+		if outcome.Outcome == "" {
+			clCats := make([]classifier.Category, len(categories))
+			for i, c := range categories {
+				clCats[i] = classifier.Category{Name: c.Name, Notes: c.Notes}
+			}
+			var promptHistory []classifier.HistoricalEntry
+			if !opts.IgnoreCategoryHistory {
+				for _, entry := range history {
+					if len(promptHistory) >= p.contextN {
+						break
+					}
+					if entry.CategoryName != "" {
+						promptHistory = append(promptHistory, entry)
+					}
+				}
+			}
+			result, err := p.classifier.Classify(ctx, classifier.Request{
+				Categories: clCats, Description: first.Description, History: promptHistory,
+			})
+			if err != nil {
+				p.registry.SetFailed(j.ID, err.Error())
+				return fmt.Errorf("classify category: %w", err)
+			}
+			record(result)
+			outcome.Outcome = string(result.Outcome)
+			outcome.Category = result.Category
+			outcome.Reason = result.Reason
+			outcome.Assumption = result.Assumption
+			for _, c := range categories {
+				if c.Name == result.Category {
+					outcome.CategoryID = c.ID
+					break
+				}
+			}
+		}
 	}
 
 	var expenseAccounts []firefly.Account
+	var result classifier.Result
 	if opts.MatchDestination {
 		var err error
 		expenseAccounts, err = p.getExpenseAccounts(ctx)
 		if err != nil {
 			slog.Warn("failed to fetch expense accounts, continuing without destination matching", "error", err)
 		}
-	}
-	clAccounts := make([]classifier.AccountCandidate, len(expenseAccounts))
-	for i, a := range expenseAccounts {
-		clAccounts[i] = classifier.AccountCandidate{ID: a.ID, Name: a.Name}
-	}
-
-	gkey := classifier.GroupKey(j.DestinationName, j.Description)
-
-	// Fetch enough history for both the match check and the AI prompt.
-	lookupLimit := historyMatchLookup
-	if p.contextN > lookupLimit {
-		lookupLimit = p.contextN
-	}
-	history := excludeTransaction(p.cache.GetHistory(ctx, gkey, lookupLimit), transactionID)
-
-	// Try independent history matches for category and destination.
-	// When both match, the LLM call can be skipped entirely. When only one
-	// matches, the LLM is still called but the matched value overrides the
-	// LLM's result for that field.
-	historyMatchCat, histCatCount := tryHistoryMatch(history, j.Amount)
-	historyMatchDestID, histDestCount := tryDestinationHistoryMatch(history, j.Amount)
-
-	// Validate the destination history match against the current account list.
-	if historyMatchDestID != "" {
-		found := false
-		for _, a := range expenseAccounts {
-			if a.ID == historyMatchDestID {
-				found = true
+		historyDestID, _ := tryDestinationHistoryMatch(history, transactionAmount)
+		for _, account := range expenseAccounts {
+			if account.ID == historyDestID {
+				result.Destination = &classifier.DestinationResult{Name: account.Name, Action: "MATCH", Confidence: "CLASSIFIED"}
 				break
 			}
 		}
-		if !found {
-			historyMatchDestID = ""
-			histDestCount = 0
-		}
-	}
-
-	// If both category and destination have history matches, skip the LLM entirely.
-	// Also skip when we only care about destination and it has a history match.
-	if (!opts.ClassifyCategory || historyMatchCat != "") && (historyMatchDestID != "" || !opts.MatchDestination) {
-		categoryID := ""
-		for _, c := range categories {
-			if c.Name == historyMatchCat {
-				categoryID = c.ID
-				break
+		if result.Destination == nil && err == nil {
+			clAccounts := make([]classifier.AccountCandidate, len(expenseAccounts))
+			for i, a := range expenseAccounts {
+				clAccounts[i] = classifier.AccountCandidate{ID: a.ID, Name: a.Name}
 			}
-		}
-		reason := fmt.Sprintf("Auto-matched from %d previous transactions with the same payee.", histCatCount)
-		outcome := firefly.UpdateOutcome{
-			Outcome:       string(classifier.Classified),
-			Category:      historyMatchCat,
-			CategoryID:    categoryID,
-			DestinationID: historyMatchDestID,
-			Reason:        reason,
-		}
-		if historyMatchDestID != "" {
-			outcome.DestConfidence = "CLASSIFIED"
-		}
-		if err := p.firefly.UpdateTransaction(ctx, txn, outcome); err != nil {
-			p.registry.SetFailed(j.ID, err.Error())
-			return fmt.Errorf("update transaction: %w", err)
-		}
-
-		var destName, destAction string
-		if historyMatchDestID != "" {
-			destAction = "MATCH"
-			for _, a := range expenseAccounts {
-				if a.ID == historyMatchDestID {
-					destName = a.Name
-					break
-				}
+			result, err = p.classifier.Classify(ctx, classifier.Request{
+				Description: first.Description, DestinationName: first.DestinationName, Amount: transactionAmount,
+				ExpenseAccounts: clAccounts, DestinationMatching: true,
+			})
+			if err != nil {
+				p.registry.SetFailed(j.ID, err.Error())
+				return fmt.Errorf("match destination: %w", err)
 			}
-		}
-		p.registry.SetFinished(j.ID, string(classifier.Classified), historyMatchCat, reason, "", "", "", destName, destAction)
-		p.cache.Append(classifier.HistoricalEntry{
-			TransactionID:        transactionID,
-			DestinationName:      j.DestinationName,
-			Description:          j.Description,
-			CategoryName:         historyMatchCat,
-			GroupKey:             gkey,
-			Amount:               derefAmount(j.Amount),
-			DestinationAccountID: historyMatchDestID,
-		})
-		slog.Info("transaction history-matched",
-			"id", transactionID,
-			"category", historyMatchCat,
-			"catMatches", histCatCount,
-			"destMatches", histDestCount,
-		)
-		return nil
-	}
-
-	// Trim history to the configured context limit for the AI prompt.
-	promptHistory := history
-	if len(promptHistory) > p.contextN {
-		promptHistory = promptHistory[:p.contextN]
-	}
-
-	result, err := p.classifier.Classify(ctx, classifier.Request{
-		Categories:          clCats,
-		DestinationName:     j.DestinationName,
-		Description:         j.Description,
-		Amount:              j.Amount,
-		History:             promptHistory,
-		ExpenseAccounts:     clAccounts,
-		DestinationMatching: opts.MatchDestination,
-		CategoryOnly:        opts.ClassifyCategory && !opts.MatchDestination,
-	})
-	if err != nil {
-		p.registry.SetFailed(j.ID, err.Error())
-		return fmt.Errorf("classify: %w", err)
-	}
-
-	categoryID := ""
-	for _, c := range categories {
-		if c.Name == result.Category {
-			categoryID = c.ID
-			break
+			record(result)
 		}
 	}
-
-	outcome := firefly.UpdateOutcome{
-		Outcome:    string(result.Outcome),
-		Category:   result.Category,
-		CategoryID: categoryID,
-		Reason:     result.Reason,
-		Assumption: result.Assumption,
-	}
-
-	// Override category with history match when available — the LLM was only
-	// needed for destination (or the other way around).
-	if opts.ClassifyCategory && historyMatchCat != "" {
-		for _, c := range categories {
-			if c.Name == historyMatchCat {
-				outcome.CategoryID = c.ID
-				break
-			}
-		}
-		outcome.Category = historyMatchCat
-		outcome.Outcome = string(classifier.Classified)
-		outcome.Reason = fmt.Sprintf("Auto-matched from %d previous transactions. AI was consulted for destination.", histCatCount)
-	}
-
 	// Process destination account result (when enabled and valid).
 	var destAccount string
 	var destAction string
@@ -309,93 +271,44 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 		}
 	}
 
-	// Override destination with history match when the LLM didn't produce one
-	// (or produced a weaker one) but history has a confident match.
-	if historyMatchDestID != "" && outcome.DestinationID == "" {
-		outcome.DestinationID = historyMatchDestID
-		outcome.DestConfidence = "CLASSIFIED"
-		destAction = "MATCH"
-		for _, a := range expenseAccounts {
-			if a.ID == historyMatchDestID {
-				destAccount = a.Name
-				break
-			}
-		}
-	}
-
 	if err := p.firefly.UpdateTransaction(ctx, txn, outcome); err != nil {
+		if errors.Is(err, firefly.ErrTransactionChanged) {
+			p.registry.SetFinished(j.ID, "SKIPPED", "", err.Error(), "",
+				strings.Join(rawPrompts, "\n\n"), strings.Join(rawResponses, "\n\n"), "", "")
+			return nil
+		}
 		p.registry.SetFailed(j.ID, err.Error())
 		return fmt.Errorf("update transaction: %w", err)
 	}
 
-	// Use history override values for the finished job when they were applied.
-	finishedOutcome := string(result.Outcome)
-	finishedCategory := result.Category
-	finishedReason := result.Reason
+	finishedOutcome, finishedReason := outcome.Outcome, outcome.Reason
 	if !opts.ClassifyCategory {
 		finishedOutcome = string(classifier.Classified)
-		finishedCategory = ""
-		finishedReason = "Destination-only matching (category not evaluated)."
+		finishedReason = "Destination matching completed."
 	}
-	if opts.ClassifyCategory && historyMatchCat != "" {
-		finishedOutcome = string(classifier.Classified)
-		finishedCategory = historyMatchCat
-		finishedReason = outcome.Reason
-	}
-
-	p.registry.SetFinished(
-		j.ID,
-		finishedOutcome,
-		finishedCategory,
-		finishedReason,
-		result.Assumption,
-		result.RawPrompt,
-		result.RawResponse,
-		destAccount,
-		destAction,
-	)
-
-	cachedCategory := finishedCategory
-	if cachedCategory == "" && opts.ClassifyCategory {
-		cachedCategory = result.Category
-	}
-	if cachedCategory != "" || opts.MatchDestination {
+	if outcome.CategoryID != "" || outcome.DestinationID != "" {
 		p.cache.Append(classifier.HistoricalEntry{
 			TransactionID:        transactionID,
-			DestinationName:      j.DestinationName,
-			Description:          j.Description,
-			CategoryName:         cachedCategory,
-			GroupKey:             gkey,
-			Amount:               derefAmount(j.Amount),
+			Description:          first.Description,
+			CategoryName:         outcome.Category,
+			GroupKey:             descriptionKey,
+			Amount:               derefAmount(transactionAmount),
 			DestinationAccountID: outcome.DestinationID,
 		})
 	}
-
-	slog.Info("transaction classified",
-		"id", transactionID,
-		"outcome", result.Outcome,
-		"category", result.Category,
-	)
+	p.registry.SetFinished(j.ID, finishedOutcome, outcome.Category, finishedReason, outcome.Assumption,
+		strings.Join(rawPrompts, "\n\n"), strings.Join(rawResponses, "\n\n"), destAccount, destAction)
+	slog.Info("transaction classified", "id", transactionID, "outcome", finishedOutcome, "category", outcome.Category)
 	return nil
 }
 
 // tryHistoryMatch returns the best category from history if at least
 // historyMatchMinCount entries agree on it with no tie from another category.
-// Entries whose amounts fall outside the ballpark of the new transaction are
-// excluded from the vote; if either amount is unknown (zero), the amount check
-// is skipped for that entry so the vote still counts.
-func tryHistoryMatch(history []classifier.HistoricalEntry, amount *float64) (category string, count int) {
+func tryHistoryMatch(history []classifier.HistoricalEntry) (category string, count int) {
 	votes := make(map[string]int)
 	for _, h := range history {
 		if h.CategoryName == "" {
 			continue
-		}
-		if amount != nil && *amount > 0 && h.Amount > 0 {
-			hi := math.Max(*amount, h.Amount)
-			lo := math.Min(*amount, h.Amount)
-			if hi/lo > historyMatchMaxRatio {
-				continue
-			}
 		}
 		votes[h.CategoryName]++
 	}
@@ -419,8 +332,7 @@ func tryHistoryMatch(history []classifier.HistoricalEntry, amount *float64) (cat
 }
 
 // tryDestinationHistoryMatch returns the best destination account ID from history
-// if at least historyMatchMinCount entries agree on it with no tie. The same
-// amount-ballpark filtering as tryHistoryMatch applies.
+// if at least historyMatchMinCount entries agree on it with no tie. Amounts must be in the same ballpark when known.
 func tryDestinationHistoryMatch(history []classifier.HistoricalEntry, amount *float64) (accountID string, count int) {
 	votes := make(map[string]int)
 	for _, h := range history {

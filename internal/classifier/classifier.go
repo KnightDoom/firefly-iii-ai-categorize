@@ -15,7 +15,6 @@ const (
 
 type HistoricalEntry struct {
 	TransactionID        string
-	DestinationName      string
 	Description          string
 	CategoryName         string
 	GroupKey             string  // effective lookup key — destination name, or description when destination is blank
@@ -23,14 +22,9 @@ type HistoricalEntry struct {
 	DestinationAccountID string  // expense account ID from a previous classification (empty if unknown)
 }
 
-// GroupKey returns the field to use when grouping and looking up transaction
-// history. When destination_name is absent or a generic placeholder, description
-// is used instead so that past context is still surfaced for nameless payees.
-func GroupKey(destinationName, description string) string {
-	if isBlankName(destinationName) {
-		return description
-	}
-	return destinationName
+// DescriptionKey matches complete descriptions, ignoring case and whitespace.
+func DescriptionKey(description string) string {
+	return strings.ToLower(strings.Join(strings.Fields(description), " "))
 }
 
 func isBlankName(s string) bool {
@@ -74,11 +68,6 @@ type Request struct {
 	// DestinationMatching signals to the classifier that the system prompt
 	// and response parsing should include destination-account logic.
 	DestinationMatching bool
-
-	// CategoryOnly signals that only category classification is needed
-	// (destination info is stripped from the prompt). When true, the classifier
-	// won't bother computing a destination even if expense accounts are provided.
-	CategoryOnly bool
 
 	// SystemPromptOverride replaces the built-in system prompt when non-empty.
 	// Used for special-purpose LLM calls like transfer destination suggestion.

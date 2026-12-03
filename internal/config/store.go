@@ -2,7 +2,9 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -12,25 +14,26 @@ const StoreFile = "config.json"
 // and persisted to disk. Each non-empty field overrides the corresponding
 // env var. Empty string means "use the env var / default".
 type StoredConfig struct {
-	FireflyURL    string `json:"firefly_url,omitempty"`
-	FireflyToken  string `json:"firefly_token,omitempty"`
-	AIProvider    string `json:"ai_provider,omitempty"`
-	OpenAIKey     string `json:"openai_api_key,omitempty"`
-	OpenAIModel   string `json:"openai_model,omitempty"`
-	OpenAIBaseURL string `json:"openai_base_url,omitempty"`
-	GeminiKey     string `json:"gemini_api_key,omitempty"`
-	GeminiModel   string `json:"gemini_model,omitempty"`
-	DeepseekKey   string `json:"deepseek_api_key,omitempty"`
-	DeepseekModel string `json:"deepseek_model,omitempty"`
+	FireflyURL          string `json:"firefly_url,omitempty"`
+	FireflyToken        string `json:"firefly_token,omitempty"`
+	AIProvider          string `json:"ai_provider,omitempty"`
+	OpenAIKey           string `json:"openai_api_key,omitempty"`
+	OpenAIModel         string `json:"openai_model,omitempty"`
+	OpenAIBaseURL       string `json:"openai_base_url,omitempty"`
+	GeminiKey           string `json:"gemini_api_key,omitempty"`
+	GeminiModel         string `json:"gemini_model,omitempty"`
+	DeepseekKey         string `json:"deepseek_api_key,omitempty"`
+	DeepseekModel       string `json:"deepseek_model,omitempty"`
 	TagPrefix           string `json:"tag_prefix,omitempty"`
 	CustomSystemContext string `json:"custom_system_context,omitempty"`
 
-	HistoryContextLimit     int  `json:"history_context_limit,omitempty"`
-	HistoryLookbackDays     int  `json:"history_lookback_days,omitempty"`
-	DestinationMatchEnabled *bool  `json:"destination_match_enabled,omitempty"`
-	SearchEngine            string `json:"search_engine,omitempty"` // "google", "duckduckgo", or "" (disabled)
-	WorkerConcurrency       int    `json:"worker_concurrency,omitempty"`
-	BatchConcurrency        int    `json:"batch_concurrency,omitempty"`
+	HistoryContextLimit     int                          `json:"history_context_limit,omitempty"`
+	HistoryLookbackDays     int                          `json:"history_lookback_days,omitempty"`
+	DestinationMatchEnabled *bool                        `json:"destination_match_enabled,omitempty"`
+	SearchEngine            string                       `json:"search_engine,omitempty"` // "google", "duckduckgo", or "" (disabled)
+	WorkerConcurrency       int                          `json:"worker_concurrency,omitempty"`
+	BatchConcurrency        int                          `json:"batch_concurrency,omitempty"`
+	CategoryOverrides       map[string]map[string]string `json:"category_overrides,omitempty"`
 }
 
 // Store manages a JSON config file that overlays environment variables.
@@ -57,8 +60,34 @@ func (s *Store) Get() StoredConfig {
 func (s *Store) Save(sc StoredConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data = sc
-	return s.write()
+	sc.CategoryOverrides = s.data.CategoryOverrides
+	return s.write(sc)
+}
+
+func (s *Store) CategoryOverride(instance, description string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.CategoryOverrides[instance][description]
+}
+
+func (s *Store) SaveCategoryOverride(instance, description, categoryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.CategoryOverrides[instance][description] == categoryID {
+		return nil
+	}
+	sc := s.data
+	sc.CategoryOverrides = maps.Clone(sc.CategoryOverrides)
+	if sc.CategoryOverrides == nil {
+		sc.CategoryOverrides = make(map[string]map[string]string)
+	}
+	rules := maps.Clone(sc.CategoryOverrides[instance])
+	if rules == nil {
+		rules = make(map[string]string)
+	}
+	rules[description] = categoryID
+	sc.CategoryOverrides[instance] = rules
+	return s.write(sc)
 }
 
 func (s *Store) load() error {
@@ -72,10 +101,27 @@ func (s *Store) load() error {
 	return json.Unmarshal(data, &s.data)
 }
 
-func (s *Store) write() error {
-	data, err := json.MarshalIndent(s.data, "", "  ")
+func (s *Store) write(sc StoredConfig) error {
+	data, err := json.MarshalIndent(sc, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0600)
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Rename(f.Name(), s.path); err != nil {
+		return err
+	}
+	s.data = sc
+	return nil
 }

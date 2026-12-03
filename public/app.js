@@ -12,7 +12,6 @@ var txnPage = 1, txnTotalPages = 1, txnTotal = 0;
 var selectedTxns = new Set();
 var cachedCategories = null; // {html, data} — rendered cache for instant display
 var cachedAccounts = null;   // {html, data} — rendered cache for instant display
-var reviewAccountsFetching = false; // prevents duplicate account fetches
 var reviewPollTimer = null;  // interval ID for background review polling (on review tab)
 var globalReviewPollTimer = null; // interval ID for global review badge polling
 
@@ -80,26 +79,28 @@ function setConn(state) {
 function connectSSE() {
     var es = new EventSource('/events');
     es.onopen = function () {setConn('live');};
-    es.onerror = function () {setConn('error'); setTimeout(connectSSE, 3000);};
+    es.onerror = function () {setConn('error');};
     es.onmessage = function (e) {
         var data = JSON.parse(e.data);
         if (data.type === 'snapshot') {
+            jobs = {};
             (data.jobs || []).forEach(function (j) {jobs[j.id] = j;});
             renderJobTable();
-        } else if (data.type === 'created') {
-            jobs[data.job.id] = data.job;
-            prependJobRow(data.job);
-            updateStats();
-        } else if (data.type === 'updated') {
-            jobs[data.job.id] = data.job;
-            var row = document.querySelector('tr[data-job="' + data.job.id + '"]');
-            if (row) row.replaceWith(buildJobRow(data.job));
-            var det = document.getElementById('detail-' + data.job.id);
-            if (det) $(det).find('.detail-inner').html(buildDetailInner(data.job));
+        } else if (data.type === 'created' || data.type === 'updated') {
+            var j = data.job;
+            var previous = jobs[j.id];
+            if (previous && (data.type === 'created' || Date.parse(previous.updated_at) > Date.parse(j.updated_at)
+                || ((previous.status === 'finished' || previous.status === 'failed') && j.status === 'in_progress'))) return;
+            jobs[j.id] = j;
+            var row = document.querySelector('tr[data-job="' + j.id + '"]');
+            if (row) row.replaceWith(buildJobRow(j));
+            else prependJobRow(j);
+            var det = document.getElementById('detail-' + j.id);
+            if (det) $(det).find('.detail-inner').html(buildDetailInner(j));
             updateStats();
             // Refresh review badge when a job completes with a review outcome.
             var outcomes = ['NEEDS_REVIEW', 'ASSUMED', 'DEST_ASSUMED', 'TRANSFER_CATEGORY'];
-            if (outcomes.indexOf(data.job.outcome) !== -1 || data.job.status === 'failed') {
+            if (outcomes.indexOf(j.outcome) !== -1 || j.status === 'failed') {
                 fetchReviewBadge();
             }
         }
@@ -267,6 +268,7 @@ function jobLabel(j) {
     if (j.status === 'queued') return {cls: 'label-default', txt: 'Queued'};
     if (j.status === 'in_progress') return {cls: 'label-info', txt: 'Running'};
     if (j.status === 'failed') return {cls: 'label-danger', txt: 'Failed'};
+    if (j.outcome === 'SKIPPED') return {cls: 'label-default', txt: 'Skipped'};
     if (j.outcome === 'CLASSIFIED') return {cls: 'label-success', txt: 'Classified'};
     if (j.outcome === 'ASSUMED') return {cls: 'label-warning', txt: 'Assumed'};
     if (j.outcome === 'NEEDS_REVIEW') return {cls: 'label-danger', txt: 'Needs Review'};
@@ -297,6 +299,8 @@ async function retryJob(jobId, transactionId, btn) {
         });
         if (res.status === 503) throw new Error('Not configured — check Settings.');
         if (!res.ok) throw new Error(await res.text());
+        var result = await res.json();
+        if (result.already_queued) throw new Error('This transaction already has a job running or queued.');
         // New job will appear at the top via SSE; collapse the failed job's detail row.
         toggleDetail(jobId);
     } catch (e) {
@@ -397,13 +401,17 @@ async function loadTransactions(page) {
     }
 }
 
+var visibleTxnRows = [];
+var manualCategoryTxn = null;
+
 function renderTxnTable(rows) {
+    visibleTxnRows = rows;
     if (!rows.length) {
         $('#txn-tbody').html('<tr><td colspan="7" class="text-center text-muted" style="padding:40px 0">No transactions found for the selected period.</td></tr>');
         $('#txn-footer').hide(); return;
     }
     $('#txn-footer').show();
-    var html = rows.map(function (r) {
+    var html = rows.map(function (r, index) {
         var checked = selectedTxns.has(r.id) ? 'checked' : '';
         var cls = selectedTxns.has(r.id) ? ' class="selected"' : '';
         var date = r.date ? r.date.substring(0, 10) : '';
@@ -414,11 +422,65 @@ function renderTxnTable(rows) {
             + '<td><strong>' + esc(trunc(r.destination_name, 32)) + '</strong></td>'
             + '<td class="text-muted hidden-xs">' + esc(trunc(r.description, 42)) + '</td>'
             + '<td class="text-right">' + (isNaN(parseFloat(r.amount)) ? '&mdash;' : parseFloat(r.amount).toFixed(2)) + '</td>'
-            + '<td>' + (r.category_name ? '<span class="label label-default">' + esc(r.category_name) + '</span>' : '<span class="text-muted">&mdash;</span>') + '</td>'
+            + '<td><button type="button" class="btn btn-link btn-xs" onclick="openManualCategory(' + index + ')"'
+            + ' aria-label="Edit category for ' + esc(r.description || r.destination_name) + '">'
+            + esc(r.category_name || 'Set category') + ' <i class="fa fa-pencil" aria-hidden="true"></i></button></td>'
             + '<td class="hidden-xs">' + aiTag + '</td>'
             + '</tr>';
     }).join('');
     $('#txn-tbody').html(html);
+}
+
+async function openManualCategory(index) {
+    var txn = visibleTxnRows[index];
+    manualCategoryTxn = txn;
+    var select = $('#manual-category-select');
+    select.empty().prop('disabled', true);
+    $('#manual-category-description').text(txn.description || txn.destination_name);
+    $('#manual-category-remember').prop('checked', false).prop('disabled', !(txn.description || '').trim());
+    $('#manual-category-error').text('');
+    $('#manual-category-save').prop('disabled', true);
+    $('#manual-category-modal').modal('show');
+    try {
+        var res = await fetch('/api/categories');
+        if (!res.ok) throw new Error(await res.text());
+        var categories = await res.json();
+        if (manualCategoryTxn !== txn) return;
+        select.append(new Option('Choose a category', ''));
+        categories.forEach(function (category) {
+            select.append(new Option(category.name, category.id));
+        });
+        select.val(txn.category_id || '').prop('disabled', false);
+        $('#manual-category-save').prop('disabled', categories.length === 0);
+    } catch (error) {
+        if (manualCategoryTxn === txn) $('#manual-category-error').text(error.message);
+    }
+}
+
+async function saveManualCategory(event) {
+    event.preventDefault();
+    var txn = manualCategoryTxn;
+    var category = $('#manual-category-select').val();
+    var remember = $('#manual-category-remember').prop('checked');
+    if (!txn || !category) return;
+    $('#manual-category-save').prop('disabled', true);
+    $('#manual-category-error').text('');
+    try {
+        var res = await fetch('/api/transactions/' + encodeURIComponent(txn.id) + '/categorize', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({category_id: category, remember_category: remember})
+        });
+        if (!res.ok) throw new Error(await res.text());
+        $('#manual-category-modal').modal('hide');
+        await loadTransactions(txnPage);
+        txnFlash(remember ? 'Category saved for this description.' : 'Category updated.', 'success');
+        fetchReviewBadge();
+    } catch (error) {
+        $('#manual-category-error').text(error.message);
+    } finally {
+        $('#manual-category-save').prop('disabled', false);
+    }
 }
 
 function aiTagLabel(tags) {
@@ -532,7 +594,7 @@ async function recategorizeSelected(mode) {
     if (!mode) mode = 'classify';
     var ids = Array.from(selectedTxns);
     if (!ids.length) return;
-    var labels = {classify: 'Set Category', destination: 'Set Destination', both: 'Set Both'};
+    var labels = {classify: 'Reclassify Category', destination: 'Set Destination', both: 'Set Both'};
     var desc = {classify: 'classify categories', destination: 'match destination accounts', both: 'classify categories and match destinations'};
     var modeLabel = labels[mode] || 'Process';
     var modeDesc = desc[mode] || 'process';
@@ -547,7 +609,9 @@ async function recategorizeSelected(mode) {
             });
             if (!res.ok) {txnFlash('<i class="fa fa-times"></i> Error: ' + esc(await res.text()), 'danger'); return;}
             var d = await res.json();
-            txnFlash('<i class="fa fa-check"></i> ' + d.enqueued + ' job(s) enqueued. Switch to Jobs to monitor progress.', 'success');
+            var queued = d.enqueued + ' job(s) queued.';
+            if (d.already_queued) queued += ' ' + d.already_queued + ' transaction(s) already submitted.';
+            txnFlash('<i class="fa fa-check"></i> ' + queued + ' Switch to Jobs to monitor progress.', 'success');
             selectedTxns.clear(); updateTxnSel();
         });
 }
@@ -573,57 +637,69 @@ var pendingAccounts = []; // [{name}], new accounts typed on this page (not yet 
 var allReviewGroups = []; // the live queue; submitted groups are removed, skipped groups cycle to end
 var REVIEW_BATCH_SIZE = 8;
 
+var reviewLoading = false;
+var reviewLoaded = false;
+
 async function loadReview(silent) {
+    if (reviewLoading || (silent && !reviewLoaded)) return;
+    if (silent) {
+        try {
+            var res = await fetch('/api/review');
+            if (res.ok) {
+                allReviewGroups = await res.json();
+                if (!document.querySelector('.review-group') && allReviewGroups.length) {
+                    renderCurrentBatch();
+                } else {
+                    updateReviewBadge();
+                    updateProgressIndicator();
+                }
+            }
+        } catch (error) {
+            // Leave the visible forms and the last successful count in place.
+        }
+        return;
+    }
+    reviewLoading = true;
+    reviewLoaded = false;
     var body = document.getElementById('review-body');
     var actionBar = document.getElementById('review-action-bar');
     var transferBody = document.getElementById('transfer-body');
-    var transferSection = document.getElementById('review-section-transfers');
-    if (!silent) {
-        body.innerHTML = '<p><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</p>';
-        actionBar.style.display = 'none';
-        hideReviewProcessingBar();
-        transferBody.innerHTML = '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</p>';
-    }
+    body.innerHTML = '<p><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</p>';
+    actionBar.style.display = 'none';
+    hideReviewProcessingBar();
+    transferBody.innerHTML = '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</p>';
     try {
-        var catRes = fetch('/api/categories');
-        var reviewRes = fetch('/api/review');
-        var acctRes = fetch('/api/accounts');
-        catRes = await catRes;
-        reviewRes = await reviewRes;
-        acctRes = await acctRes;
-
-        if (catRes.status === 503 || reviewRes.status === 503) {
-            if (!silent) {
-                body.innerHTML = '<div class="alert alert-warning"><i class="fa fa-warning"></i> Firefly III is not configured. Set credentials in Settings.</div>';
-            }
-            return;
-        }
+        var responses = await Promise.all([fetch('/api/categories'), fetch('/api/review')]);
+        var catRes = responses[0], reviewRes = responses[1];
         if (!catRes.ok) throw new Error(await catRes.text());
         if (!reviewRes.ok) throw new Error(await reviewRes.text());
 
         reviewCategories = (await catRes.json()) || [];
-        var freshGroups = (await reviewRes.json()) || [];
-        reviewAccounts = (acctRes.ok) ? (await acctRes.json()) || [] : [];
-
-        if (silent) {
-            // Background poll: only update the badge count and progress indicator.
-            // Do not re-render — that would destroy any in-progress user selections.
-            allReviewGroups = freshGroups;
-            updateReviewBadge();
-            updateProgressIndicator();
-            return;
+        var freshGroups = await reviewRes.json();
+        reviewAccounts = [];
+        if (freshGroups.some(function (g) { return g.outcome !== 'TRANSFER_CATEGORY'; })) {
+            var accountRequest = new AbortController();
+            var timeout = setTimeout(function () { accountRequest.abort(); }, 5000);
+            try {
+                var acctRes = await fetch('/api/accounts', {signal: accountRequest.signal});
+                if (acctRes.ok) reviewAccounts = (await acctRes.json()) || [];
+            } catch (error) {
+                // Category review can proceed while expense accounts are unavailable.
+            } finally {
+                clearTimeout(timeout);
+            }
         }
 
         allReviewGroups = freshGroups;
         updateReviewBadge();
         renderCurrentBatch();
+        reviewLoaded = true;
     } catch (e) {
-        // Ensure state variables are never null after an error.
-        reviewCategories = reviewCategories || [];
-        reviewAccounts = reviewAccounts || [];
-        if (!silent) {
-            body.innerHTML = '<div class="alert alert-danger"><i class="fa fa-times-circle"></i> ' + esc(e.message) + '</div>';
-        }
+        body.innerHTML = '<div class="alert alert-danger">' + esc(e.message)
+            + ' <button type="button" class="btn btn-default btn-xs" onclick="loadReview()">Retry</button></div>';
+        transferBody.innerHTML = '';
+    } finally {
+        reviewLoading = false;
     }
 }
 
@@ -696,7 +772,7 @@ function fetchReviewBadge() {
         if (!res.ok) return;
         return res.json();
     }).then(function (data) {
-        if (!data) return;
+        if (!data || document.getElementById('tab-review').style.display === '') return;
         allReviewGroups = data;
         updateReviewBadge();
     }).catch(function () {});
@@ -884,6 +960,9 @@ function renderDestReviewGroup(g) {
         + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
         + catOptions
         + '</select>'
+        + ((g.description || '').trim() ? '<div class="checkbox"><label>'
+            + '<input type="checkbox" id="review-remember-' + gi + '"> Remember for this description'
+            + '</label></div>' : '')
         + '<div style="margin-top:8px" class="review-dest-container">'
         + '<label style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
         + '<i class="fa fa-building-o"></i> Destination Account'
@@ -1194,17 +1273,7 @@ function renderReviewGroup(g, isAssumed) {
     // Destination account controls — always available for manual review.
     var destHtml = '';
     {
-        // Fetch accounts on demand if not loaded yet.
-        var ra = reviewAccounts || [];
-        if (!ra.length && !reviewAccountsFetching) {
-            reviewAccountsFetching = true;
-            fetch('/api/accounts').then(function (r) { return r.ok ? r.json() : []; }).then(function (accts) {
-                reviewAccounts = accts || [];
-                reviewAccountsFetching = false;
-                // Re-render the current batch to show the destination controls.
-                renderCurrentBatch();
-            }).catch(function () { reviewAccountsFetching = false; });
-        }
+        var ra = reviewAccounts;
         // Find the current destination name for pre-filling.
         var currentDestID = g.destination_account_id || '';
         var currentDestName = '';
@@ -1219,7 +1288,7 @@ function renderReviewGroup(g, isAssumed) {
 
         // Pre-set data-matched-id if the current destination matches an existing account.
         var matchedAttr = '';
-        if (currentDestID) {
+        if (currentDestName) {
             matchedAttr = ' data-matched-id="' + esc(currentDestID) + '"';
         }
 
@@ -1270,6 +1339,9 @@ function renderReviewGroup(g, isAssumed) {
         + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
         + catOptions
         + '</select>'
+        + ((g.description || '').trim() ? '<div class="checkbox"><label>'
+            + '<input type="checkbox" id="review-remember-' + gi + '"> Remember for this description'
+            + '</label></div>' : '')
         + destHtml
         + '</div>'
         + '</div>';
@@ -1446,7 +1518,9 @@ async function submitAllReview() {
                 break;
             }
         }
-        var sub = {ids: ids, categoryId: sel.value};
+        var remember = document.getElementById('review-remember-' + gi);
+        var sub = {ids: ids, categoryId: sel.value, rememberCategory: !!(remember && remember.checked)};
+        var group = reviewGroupMap[gi];
         // Capture destination info from the single searchable field.
         var destInput = document.getElementById('review-dest-' + gi);
         if (destInput) {
@@ -1457,8 +1531,10 @@ async function submitAllReview() {
                 sub.destination_action = 'CREATE';
                 sub.destination_name = matchedID.substring(4);
             } else if (matchedID) {
-                sub.destination_action = 'MATCH';
-                sub.destination_id = matchedID;
+                if (group.outcome === 'DEST_ASSUMED' || matchedID !== group.destination_account_id) {
+                    sub.destination_action = 'MATCH';
+                    sub.destination_id = matchedID;
+                }
             } else if (destName) {
                 sub.destination_action = 'CREATE';
                 sub.destination_name = destName;
@@ -1485,7 +1561,7 @@ async function submitAllReview() {
     // Fire all categorize calls in parallel
     var allCalls = submissions.flatMap(function (s) {
         return s.ids.map(function (id) {
-            var body = {category_id: s.categoryId};
+            var body = {category_id: s.categoryId, remember_category: s.rememberCategory};
             if (s.destination_action) {
                 body.destination_action = s.destination_action;
                 if (s.destination_action === 'MATCH') body.destination_id = s.destination_id;

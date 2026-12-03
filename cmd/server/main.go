@@ -48,7 +48,7 @@ func main() {
 	batchPool.Start()
 
 	if *batchMode {
-		runBatch(cfg, reg, batchPool)
+		runBatch(cfg, store, reg, batchPool)
 		return
 	}
 
@@ -101,7 +101,7 @@ func main() {
 	batchPool.Shutdown()
 }
 
-func runBatch(cfg *config.Config, reg *job.Registry, pool *worker.Pool) {
+func runBatch(cfg *config.Config, store *config.Store, reg *job.Registry, pool *worker.Pool) {
 	if !cfg.IsConfigured() {
 		slog.Error("batch: not configured — set required environment variables")
 		pool.Shutdown()
@@ -127,7 +127,9 @@ func runBatch(cfg *config.Config, reg *job.Registry, pool *worker.Pool) {
 
 	fc := firefly.New(cfg.FireflyURL, cfg.FireflyToken, cfg.TagPrefix)
 	ca := cache.New(fc, cfg.HistoryCacheTTL, cfg.HistoryLookbackDays)
-	pipe := pipeline.New(fc, cl, ca, reg, cfg.HistoryContextLimit, cfg.DestinationMatchEnabled)
+	pipe := pipeline.New(fc, cl, ca, reg, cfg.HistoryContextLimit, cfg.DestinationMatchEnabled, func(description string) string {
+		return store.CategoryOverride(fc.Instance(), description)
+	})
 
 	ctx := context.Background()
 
@@ -140,10 +142,12 @@ func runBatch(cfg *config.Config, reg *job.Registry, pool *worker.Pool) {
 	}
 	slog.Info("batch: enqueuing", "count", len(txns))
 
+	seen := make(map[string]bool, len(txns))
 	for _, txn := range txns {
-		if len(txn.Splits) == 0 {
+		if len(txn.Splits) == 0 || seen[txn.ID] {
 			continue
 		}
+		seen[txn.ID] = true
 		first := txn.Splits[0]
 
 		var amount *float64
@@ -151,13 +155,18 @@ func runBatch(cfg *config.Config, reg *job.Registry, pool *worker.Pool) {
 			amount = &v
 		}
 
-		j := reg.Create(txn.ID, "cli-batch", first.DestinationName, first.Description, amount)
-		txn := txn
+		j, queued := reg.Enqueue(job.Request{
+			Instance: fc.Instance(), TransactionID: txn.ID, BatchID: "cli-batch",
+			DestinationName: first.DestinationName, Description: first.Description, Amount: amount,
+		})
+		if !queued {
+			continue
+		}
 
 		pool.Submit(worker.Task{
 			JobID: j.ID,
 			Execute: func(ctx context.Context) error {
-				return pipe.Run(ctx, j, txn)
+				return pipe.Run(ctx, &j, txn)
 			},
 		})
 	}

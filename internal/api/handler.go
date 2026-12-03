@@ -131,14 +131,11 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 }
 
 type webhookSplitData struct {
-	TransactionJournalID flexString `json:"transaction_journal_id"`
-	Type                 string     `json:"type"`
-	Description          string     `json:"description"`
-	DestinationName      string     `json:"destination_name"`
-	Amount               string     `json:"amount"`
-	CategoryID           string     `json:"category_id"`
-	Tags                 []string   `json:"tags"`
-	Notes                string     `json:"notes"`
+	Type            string     `json:"type"`
+	Description     string     `json:"description"`
+	DestinationName string     `json:"destination_name"`
+	Amount          string     `json:"amount"`
+	CategoryID      flexString `json:"category_id"`
 }
 
 type webhookPayload struct {
@@ -146,12 +143,12 @@ type webhookPayload struct {
 	Response string `json:"response"`
 	Content  struct {
 		ID           flexString         `json:"id"`
-		GroupTitle   string             `json:"group_title"`
 		Transactions []webhookSplitData `json:"transactions"`
 	} `json:"content"`
 }
 
 func (h *Handler) webhookHandler(w http.ResponseWriter, r *http.Request) {
+	submittedAt := time.Now()
 	pipe := h.getPipe()
 	if pipe == nil {
 		http.Error(w, "not configured — set up credentials in Settings", http.StatusServiceUnavailable)
@@ -202,33 +199,39 @@ func (h *Handler) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	splits := make([]firefly.Split, len(payload.Content.Transactions))
-	for i, t := range payload.Content.Transactions {
-		splits[i] = firefly.Split{
-			JournalID:       string(t.TransactionJournalID),
-			Type:            t.Type,
-			Description:     t.Description,
-			DestinationName: t.DestinationName,
-			Amount:          t.Amount,
-			CategoryID:      t.CategoryID,
-			Tags:            t.Tags,
-			Notes:           t.Notes,
-		}
+	fc := h.getFC()
+	if fc == nil {
+		http.Error(w, "Firefly not configured", http.StatusServiceUnavailable)
+		return
 	}
-
-	amount := parseAmount(first.Amount)
-	j := h.registry.Create(string(payload.Content.ID), "", first.DestinationName, first.Description, amount)
 	transactionID := string(payload.Content.ID)
-	slog.DebugContext(r.Context(), "webhook classification queued", "job_id", j.ID, "transaction_id", transactionID, "splits", len(splits))
-
+	if id := h.registry.WebhookJobID(fc.Instance(), transactionID); id != "" {
+		writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
+		return
+	}
+	txn, err := fc.GetTransaction(r.Context(), transactionID)
+	if err != nil {
+		slog.WarnContext(r.Context(), "webhook transaction lookup failed", "transaction_id", transactionID, "error", err)
+		http.Error(w, "could not load transaction from Firefly", http.StatusBadGateway)
+		return
+	}
+	if len(txn.Splits) == 0 || !fc.NeedsInitialClassification(txn.Splits[0]) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"skipped": true, "reason": "transaction does not need initial classification"})
+		return
+	}
+	firstSplit := txn.Splits[0]
+	j, queued := h.registry.Enqueue(job.Request{
+		Instance: fc.Instance(), TransactionID: txn.ID, Webhook: true, SubmittedAt: submittedAt,
+		DestinationName: firstSplit.DestinationName, Description: firstSplit.Description, Amount: parseAmount(firstSplit.Amount),
+	})
+	if !queued {
+		writeJSON(w, http.StatusAccepted, map[string]string{"job_id": j.ID})
+		return
+	}
 	h.webhookPool.Submit(worker.Task{
 		JobID: j.ID,
 		Execute: func(ctx context.Context) error {
-			return h.getPipe().Run(ctx, j, firefly.Transaction{
-				ID:         transactionID,
-				GroupTitle: payload.Content.GroupTitle,
-				Splits:     splits,
-			})
+			return pipe.Run(ctx, &j, txn)
 		},
 	})
 
@@ -250,6 +253,7 @@ type batchRequest struct {
 }
 
 func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
+	submittedAt := time.Now()
 	fc := h.getFC()
 	pipe := h.getPipe()
 	if fc == nil || pipe == nil {
@@ -285,8 +289,8 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 		pipeOpts = pipeline.RunOptions{ClassifyCategory: false, MatchDestination: true}
 	case "both":
 		pipeOpts = pipeline.RunOptions{ClassifyCategory: true, MatchDestination: true}
-	case "classify", "":
-		// Use defaults from config (already set above).
+	case "classify":
+		pipeOpts = pipeline.RunOptions{ClassifyCategory: true}
 	}
 
 	if err != nil {
@@ -295,41 +299,50 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	seen := make(map[string]bool, len(txns))
+	unique := txns[:0]
+	for _, txn := range txns {
+		if len(txn.Splits) != 0 && !seen[txn.ID] {
+			seen[txn.ID] = true
+			unique = append(unique, txn)
+		}
+	}
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"dry_run":  true,
-			"matching": len(txns),
+			"matching": len(unique),
 		})
 		return
 	}
 
 	batchID := uuid.New().String()
 	enqueued := 0
+	alreadyQueued := 0
+	pipeOpts.IgnoreCategoryHistory = req.Force
 
-	for _, txn := range txns {
-		if len(txn.Splits) == 0 {
+	for _, txn := range unique {
+		first := txn.Splits[0]
+		j, queued := h.registry.Enqueue(job.Request{
+			Instance: fc.Instance(), TransactionID: txn.ID, BatchID: batchID, SubmittedAt: submittedAt,
+			DestinationName: first.DestinationName, Description: first.Description, Amount: parseAmount(first.Amount),
+		})
+		if !queued {
+			alreadyQueued++
 			continue
 		}
-		first := txn.Splits[0]
-		amount := parseAmount(first.Amount)
-		j := h.registry.Create(txn.ID, batchID, first.DestinationName, first.Description, amount)
-
-		txn := txn
-		localPipe := pipe
-
-		localOpts := pipeOpts
 		h.batchPool.Submit(worker.Task{
 			JobID: j.ID,
 			Execute: func(ctx context.Context) error {
-				return localPipe.RunWithOptions(ctx, j, txn, localOpts)
+				return pipe.RunWithOptions(ctx, &j, txn, pipeOpts)
 			},
 		})
 		enqueued++
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
-		"batch_id": batchID,
-		"enqueued": enqueued,
+		"batch_id":       batchID,
+		"enqueued":       enqueued,
+		"already_queued": alreadyQueued,
 	})
 }
 
@@ -595,13 +608,15 @@ func (h *Handler) getReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rg, err := fc.GetReviewGroups(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	rg, err := fc.GetReviewGroups(ctx)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to fetch review groups: %v", err), http.StatusBadGateway)
 		return
 	}
 
-	var result []*reviewGroup
+	result := make([]*reviewGroup, 0)
 	result = append(result, buildReviewGroups("NEEDS_REVIEW", rg.NeedsReview)...)
 	result = append(result, buildReviewGroups("ASSUMED", rg.Assumed)...)
 	result = append(result, buildReviewGroups("DEST_ASSUMED", rg.DestAssumed)...)
@@ -621,7 +636,7 @@ func buildReviewGroups(outcome string, txns []firefly.Transaction) []*reviewGrou
 		s := txn.Splits[0]
 		key := s.Description
 		if key == "" {
-			key = s.DestinationName
+			key = "\x00" + txn.ID
 		}
 
 		if _, ok := groups[key]; !ok {
@@ -654,6 +669,7 @@ func buildReviewGroups(outcome string, txns []firefly.Transaction) []*reviewGrou
 }
 
 type categorizeRequest struct {
+	RememberCategory  bool   `json:"remember_category,omitempty"`
 	CategoryID        string `json:"category_id"`
 	DestinationAction string `json:"destination_action,omitempty"` // "MATCH", "CREATE", or ""
 	DestinationName   string `json:"destination_name,omitempty"`   // for CREATE
@@ -679,9 +695,18 @@ func (h *Handler) categorizeTransaction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	txns, err := fc.GetTransactionsByIDs(r.Context(), []string{id})
-	if err != nil || len(txns) == 0 {
-		http.Error(w, "transaction not found", http.StatusNotFound)
+	txn, err := fc.GetTransaction(r.Context(), id)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("could not load transaction: %v", err), http.StatusBadGateway)
+		return
+	}
+	if len(txn.Splits) == 0 {
+		http.Error(w, "transaction has no splits", http.StatusBadRequest)
+		return
+	}
+	description := classifier.DescriptionKey(txn.Splits[0].Description)
+	if req.RememberCategory && (req.CategoryID == "" || req.CategoryID == "0" || description == "") {
+		http.Error(w, "Choose a category for a transaction with a description to remember it.", http.StatusBadRequest)
 		return
 	}
 
@@ -703,9 +728,22 @@ func (h *Handler) categorizeTransaction(w http.ResponseWriter, r *http.Request) 
 		slog.Info("review: created expense account", "name", created.Name, "id", created.ID)
 	}
 
-	if err := fc.ApplyHumanCategory(r.Context(), txns[0], req.CategoryID, destID); err != nil {
+	if err := fc.ApplyHumanCategory(r.Context(), txn, req.CategoryID, destID); err != nil {
 		http.Error(w, fmt.Sprintf("failed to update transaction: %v", err), http.StatusBadGateway)
 		return
+	}
+
+	h.mu.RLock()
+	history := h.histCache
+	h.mu.RUnlock()
+	if history != nil {
+		history.Invalidate()
+	}
+	if req.RememberCategory {
+		if err := h.store.SaveCategoryOverride(fc.Instance(), description, req.CategoryID); err != nil {
+			http.Error(w, fmt.Sprintf("Category updated in Firefly. Could not remember it: %v", err), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1080,6 +1118,9 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
+	ch := h.registry.Subscribe()
+	defer h.registry.Unsubscribe(ch)
+
 	if data, err := json.Marshal(map[string]interface{}{
 		"type": "snapshot",
 		"jobs": h.registry.List(),
@@ -1087,9 +1128,6 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "data: %s\n\n", data)
 		flusher.Flush()
 	}
-
-	ch := h.registry.Subscribe()
-	defer h.registry.Unsubscribe(ch)
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -1162,7 +1200,9 @@ func (h *Handler) reloadClients() error {
 		return fmt.Errorf("classifier init: %w", err)
 	}
 
-	pipe := pipeline.New(fc, cl, ca, h.registry, cfg.HistoryContextLimit, cfg.DestinationMatchEnabled)
+	pipe := pipeline.New(fc, cl, ca, h.registry, cfg.HistoryContextLimit, cfg.DestinationMatchEnabled, func(description string) string {
+		return h.store.CategoryOverride(fc.Instance(), description)
+	})
 
 	h.mu.Lock()
 	h.fc = fc

@@ -47,10 +47,13 @@ func (c *Cache) GetHistory(ctx context.Context, groupKey string, limit int) []cl
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	seen := make(map[string]bool)
 	var matches []classifier.HistoricalEntry
 	for i := len(c.entries) - 1; i >= 0 && len(matches) < limit; i-- {
-		if c.entries[i].GroupKey == groupKey {
-			matches = append(matches, c.entries[i])
+		entry := c.entries[i]
+		if entry.GroupKey == groupKey && !seen[entry.TransactionID] {
+			matches = append(matches, entry)
+			seen[entry.TransactionID] = true
 		}
 	}
 	return matches
@@ -95,7 +98,9 @@ func (c *Cache) ensureFresh(ctx context.Context) error {
 	}
 
 	entries := make([]classifier.HistoricalEntry, 0, len(txns))
-	for _, txn := range txns {
+	// Firefly returns newest transactions first. Store oldest first for GetHistory.
+	for i := len(txns) - 1; i >= 0; i-- {
+		txn := txns[i]
 		for _, s := range txn.Splits {
 			if s.CategoryName == "" {
 				continue
@@ -103,10 +108,9 @@ func (c *Cache) ensureFresh(ctx context.Context) error {
 			amount, _ := strconv.ParseFloat(s.Amount, 64)
 			entries = append(entries, classifier.HistoricalEntry{
 				TransactionID:        txn.ID,
-				DestinationName:      s.DestinationName,
 				Description:          s.Description,
 				CategoryName:         s.CategoryName,
-				GroupKey:             classifier.GroupKey(s.DestinationName, s.Description),
+				GroupKey:             classifier.DescriptionKey(s.Description),
 				Amount:               amount,
 				DestinationAccountID: s.DestinationID,
 			})

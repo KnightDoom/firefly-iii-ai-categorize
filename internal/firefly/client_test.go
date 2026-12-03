@@ -3,6 +3,7 @@ package firefly
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -96,5 +97,50 @@ func TestUpdateTransactionStopsWhenRefreshFails(t *testing.T) {
 	client := New(server.URL, "test-token", "ai")
 	if err := client.UpdateTransaction(context.Background(), Transaction{ID: "group"}, UpdateOutcome{}); err == nil {
 		t.Fatal("expected a refresh error")
+	}
+}
+
+func TestUpdateTransactionSkipsEditedDescription(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected write after description edit: %s", r.Method)
+		}
+		fmt.Fprint(w, `{"data":{"id":"15972","attributes":{"transactions":[{"transaction_journal_id":"42","description":"Corrected description"}]}}}`)
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "test-token", "ai")
+	txn := Transaction{ID: "15972", Splits: []Split{{JournalID: "42", Description: "Touchstone Climbing"}}}
+	err := client.UpdateTransaction(context.Background(), txn, UpdateOutcome{Outcome: "CLASSIFIED", CategoryID: "7"})
+	if !errors.Is(err, ErrTransactionChanged) {
+		t.Fatalf("expected stale classification, got %v", err)
+	}
+}
+
+func TestReviewFetchesOnlyTaggedAndTransferCategoryTransactions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/tags/ai:needs-review/transactions", "/api/v1/tags/ai:assumed/transactions":
+			fmt.Fprint(w, `{"data":[{"id":"flagged","attributes":{"transactions":[{"type":"withdrawal","tags":["ai:needs-review","ai:assumed"]}]}}]}`)
+		case "/api/v1/tags/ai:dest-assumed/transactions":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/categories":
+			fmt.Fprint(w, `{"data":[{"id":"42","attributes":{"name":"Transfers"}}]}`)
+		case "/api/v1/categories/42/transactions":
+			fmt.Fprint(w, `{"data":[{"id":"transfer","attributes":{"transactions":[{"type":"withdrawal","category_id":"42"}]}}]}`)
+		default:
+			t.Errorf("unexpected review request: %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "test-token", "ai")
+	groups, err := client.GetReviewGroups(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups.NeedsReview) != 1 || len(groups.TransferCategory) != 1 || len(groups.Assumed) != 0 || len(groups.DestAssumed) != 0 {
+		t.Fatalf("unexpected review groups: %+v", groups)
 	}
 }

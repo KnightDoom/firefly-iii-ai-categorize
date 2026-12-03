@@ -4,20 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 type Client struct {
-	baseURL    string
-	token      string
-	tagPrefix  string
-	httpClient *http.Client
+	baseURL          string
+	token            string
+	tagPrefix        string
+	httpClient       *http.Client
+	transactionLocks [64]sync.Mutex
 }
 
 func New(baseURL, token, tagPrefix string) *Client {
@@ -27,6 +30,33 @@ func New(baseURL, token, tagPrefix string) *Client {
 		tagPrefix:  tagPrefix,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
+}
+
+// Instance identifies the Firefly server for persisted category choices.
+func (c *Client) Instance() string { return c.baseURL }
+
+// NeedsInitialClassification checks for an uncategorized withdrawal that has
+// not already been processed, including one that was flagged for review.
+func (c *Client) NeedsInitialClassification(s Split) bool {
+	if s.Type != "withdrawal" || hasCategory(s.CategoryID) {
+		return false
+	}
+	for _, suffix := range []string{":classified", ":assumed", ":needs-review", ":reviewed"} {
+		if contains(s.Tags, c.tagPrefix+suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) lockTransaction(id string) func() {
+	var hash uint32
+	for i := range id {
+		hash = hash*31 + uint32(id[i])
+	}
+	lock := &c.transactionLocks[hash%uint32(len(c.transactionLocks))]
+	lock.Lock()
+	return lock.Unlock
 }
 
 // GetPreference fetches a single user preference value by name.
@@ -273,82 +303,65 @@ type ReviewGroups struct {
 	TransferCategory []Transaction
 }
 
-// GetReviewGroups fetches all withdrawal pages once and buckets transactions
-// into the four review categories. This avoids the 4× overhead of separate
-// paginated fetches.
+// GetReviewGroups fetches only tagged transactions and withdrawals in the
+// Transfers category, keeping a group in its highest-priority bucket.
 func (c *Client) GetReviewGroups(ctx context.Context) (*ReviewGroups, error) {
-	needsReviewTag := c.tagPrefix + ":needs-review"
-	assumedTag := c.tagPrefix + ":assumed"
-	destAssumedTag := c.tagPrefix + ":dest-assumed"
-
 	rg := &ReviewGroups{}
-	params := url.Values{"type": {"withdrawal"}}
-
-	for page := 1; ; page++ {
-		p := url.Values{}
-		for k, v := range params {
-			p[k] = v
+	params := url.Values{"type": {"withdrawal"}, "limit": {"100"}}
+	seen := make(map[string]bool)
+	add := func(path string, into *[]Transaction, matches func(Split) bool) error {
+		txns, err := c.fetchTransactionList(ctx, path, params, func(s Split) bool {
+			return s.Type == "withdrawal" && matches(s)
+		})
+		if err != nil {
+			return err
 		}
-		p.Set("page", fmt.Sprintf("%d", page))
-
-		u := fmt.Sprintf("%s/api/v1/transactions?%s", c.baseURL, p.Encode())
-		var resp transactionsResponse
-		if err := c.get(ctx, u, &resp); err != nil {
-			return nil, fmt.Errorf("get review groups page %d: %w", page, err)
-		}
-
-		for _, item := range resp.Data {
-			txn := toTransaction(item)
-			var kept []Split
-			for _, s := range txn.Splits {
-				if contains(s.Tags, needsReviewTag) {
-					kept = append(kept, s)
-				}
-			}
-			if len(kept) > 0 {
-				txn.Splits = kept
-				rg.NeedsReview = append(rg.NeedsReview, txn)
+		for _, txn := range txns {
+			if seen[txn.ID] {
 				continue
 			}
-
-			kept = nil
 			for _, s := range txn.Splits {
-				if contains(s.Tags, assumedTag) {
-					kept = append(kept, s)
+				if s.Type == "withdrawal" && matches(s) {
+					txn.Splits = []Split{s}
+					*into = append(*into, txn)
+					seen[txn.ID] = true
+					break
 				}
-			}
-			if len(kept) > 0 {
-				txn.Splits = kept
-				rg.Assumed = append(rg.Assumed, txn)
-				continue
-			}
-
-			kept = nil
-			for _, s := range txn.Splits {
-				if contains(s.Tags, destAssumedTag) {
-					kept = append(kept, s)
-				}
-			}
-			if len(kept) > 0 {
-				txn.Splits = kept
-				rg.DestAssumed = append(rg.DestAssumed, txn)
-				continue
-			}
-
-			kept = nil
-			for _, s := range txn.Splits {
-				if strings.EqualFold(s.CategoryName, "Transfers") {
-					kept = append(kept, s)
-				}
-			}
-			if len(kept) > 0 {
-				txn.Splits = kept
-				rg.TransferCategory = append(rg.TransferCategory, txn)
 			}
 		}
+		return nil
+	}
 
-		if page >= resp.Meta.Pagination.TotalPages {
-			break
+	for _, bucket := range []struct {
+		suffix string
+		into   *[]Transaction
+	}{
+		{":needs-review", &rg.NeedsReview},
+		{":assumed", &rg.Assumed},
+		{":dest-assumed", &rg.DestAssumed},
+	} {
+		tag := c.tagPrefix + bucket.suffix
+		err := add("/tags/"+url.PathEscape(tag)+"/transactions", bucket.into, func(s Split) bool {
+			return contains(s.Tags, tag)
+		})
+		var statusErr *httpStatusError
+		if err != nil && !(errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound) {
+			return nil, err
+		}
+	}
+
+	categories, err := c.GetCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, category := range categories {
+		if !strings.EqualFold(category.Name, "Transfers") {
+			continue
+		}
+		if err := add("/categories/"+url.PathEscape(category.ID)+"/transactions", &rg.TransferCategory, func(s Split) bool {
+			return s.CategoryID == category.ID
+		}); err != nil {
+			return nil, err
 		}
 	}
 	return rg, nil
@@ -395,10 +408,24 @@ func (c *Client) GetDestAssumedWithdrawals(ctx context.Context) ([]Transaction, 
 // It removes any AI outcome tags (needs-review, assumed) and adds a reviewed tag.
 // When destinationID is non-empty, it also sets the destination expense account.
 func (c *Client) ApplyHumanCategory(ctx context.Context, txn Transaction, categoryID, destinationID string) error {
+	unlock := c.lockTransaction(txn.ID)
+	defer unlock()
+
+	current, err := c.GetTransaction(ctx, txn.ID)
+	if err != nil {
+		return err
+	}
+	if len(txn.Splits) == 0 || len(current.Splits) == 0 || current.Splits[0].JournalID != txn.Splits[0].JournalID ||
+		current.Splits[0].Description != txn.Splits[0].Description {
+		return fmt.Errorf("transaction %s was edited. Reload it and try again", txn.ID)
+	}
+	txn = current
+
 	aiOutcomeTags := map[string]bool{
-		c.tagPrefix + ":needs-review": true,
-		c.tagPrefix + ":assumed":      true,
-		c.tagPrefix + ":dest-assumed": true,
+		c.tagPrefix + ":needs-review": categoryID != "",
+		c.tagPrefix + ":assumed":      categoryID != "",
+		c.tagPrefix + ":classified":   categoryID != "",
+		c.tagPrefix + ":dest-assumed": destinationID != "",
 	}
 	reviewedTag := c.tagPrefix + ":reviewed"
 
@@ -415,7 +442,7 @@ func (c *Client) ApplyHumanCategory(ctx context.Context, txn Transaction, catego
 		Transactions []splitUpdate `json:"transactions"`
 	}
 
-	b := body{ApplyRules: true, FireWebhooks: false, GroupTitle: groupTitle(txn)}
+	b := body{ApplyRules: false, FireWebhooks: false, GroupTitle: groupTitle(txn)}
 	for _, s := range txn.Splits {
 		tags := make([]string, 0, len(s.Tags))
 		for _, t := range s.Tags {
@@ -445,7 +472,7 @@ func (c *Client) ApplyHumanCategory(ctx context.Context, txn Transaction, catego
 func (c *Client) GetTransactionsByIDs(ctx context.Context, ids []string) ([]Transaction, error) {
 	var txns []Transaction
 	for _, id := range ids {
-		txn, err := c.getTransaction(ctx, id)
+		txn, err := c.GetTransaction(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +481,7 @@ func (c *Client) GetTransactionsByIDs(ctx context.Context, ids []string) ([]Tran
 	return txns, nil
 }
 
-func (c *Client) getTransaction(ctx context.Context, id string) (Transaction, error) {
+func (c *Client) GetTransaction(ctx context.Context, id string) (Transaction, error) {
 	u := fmt.Sprintf("%s/api/v1/transactions/%s", c.baseURL, id)
 	var resp singleTransactionResponse
 	if err := c.get(ctx, u, &resp); err != nil {
@@ -510,9 +537,15 @@ func (c *Client) GetWithdrawalsPage(ctx context.Context, page, limit int, startD
 	}, nil
 }
 
+// ErrTransactionChanged indicates that the worker's classification snapshot is stale.
+var ErrTransactionChanged = errors.New("its category, description, or splits changed")
+
 // UpdateTransaction writes classification results using the latest Firefly group.
 func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome UpdateOutcome) error {
-	current, err := c.getTransaction(ctx, txn.ID)
+	unlock := c.lockTransaction(txn.ID)
+	defer unlock()
+
+	current, err := c.GetTransaction(ctx, txn.ID)
 	if err != nil {
 		return fmt.Errorf("refresh before classification update: %w", err)
 	}
@@ -520,9 +553,9 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 		return fmt.Errorf("transaction %s has no splits to update", txn.ID)
 	}
 
-	originalCategories := make(map[string]string, len(txn.Splits))
+	originalSplits := make(map[string]Split, len(txn.Splits))
 	for _, split := range txn.Splits {
-		originalCategories[split.JournalID] = split.CategoryID
+		originalSplits[split.JournalID] = split
 	}
 	tag := c.tagForOutcome(outcome.Outcome)
 
@@ -540,23 +573,42 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 		Transactions []splitUpdate `json:"transactions"`
 	}
 
-	b := body{ApplyRules: true, FireWebhooks: false, GroupTitle: groupTitle(current)}
+	b := body{ApplyRules: !outcome.SkipRules && outcome.Outcome != "", FireWebhooks: false, GroupTitle: groupTitle(current)}
 	updated := 0
 	for _, s := range current.Splits {
 		tags := make([]string, len(s.Tags))
 		copy(tags, s.Tags)
 		su := splitUpdate{TransactionJournalID: s.JournalID, Tags: tags}
-		originalCategory, existed := originalCategories[s.JournalID]
-		categoryChanged := originalCategory != s.CategoryID && (hasCategory(originalCategory) || hasCategory(s.CategoryID))
-		if !existed || categoryChanged {
+		original, existed := originalSplits[s.JournalID]
+		categoryChanged := original.CategoryID != s.CategoryID && (hasCategory(original.CategoryID) || hasCategory(s.CategoryID))
+		reviewed := c.tagPrefix + ":reviewed"
+		reviewedSinceSnapshot := contains(s.Tags, reviewed) && !contains(original.Tags, reviewed)
+		if !existed || categoryChanged || original.Description != s.Description || original.Type != s.Type || reviewedSinceSnapshot {
 			// Firefly removes omitted splits. Include new or recategorized splits without applying the stale decision.
 			b.Transactions = append(b.Transactions, su)
 			continue
 		}
 		updated++
 
-		if !contains(tags, tag) {
-			tags = append(tags, tag)
+		if outcome.Outcome != "" {
+			kept := tags[:0]
+			for _, existing := range tags {
+				switch existing {
+				case c.tagPrefix + ":classified", c.tagPrefix + ":assumed", c.tagPrefix + ":needs-review", reviewed:
+				default:
+					kept = append(kept, existing)
+				}
+			}
+			tags = append(kept, tag)
+		}
+		if outcome.DestinationID != "" {
+			kept := tags[:0]
+			for _, existing := range tags {
+				if existing != c.tagPrefix+":dest-assumed" {
+					kept = append(kept, existing)
+				}
+			}
+			tags = kept
 		}
 		// When destination was assumed (not classified), tag it for human review.
 		if outcome.DestConfidence == "ASSUMED" && outcome.DestinationID != "" {
@@ -579,7 +631,7 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 		b.Transactions = append(b.Transactions, su)
 	}
 	if updated == 0 {
-		return fmt.Errorf("transaction %s changed before classification could be applied", txn.ID)
+		return fmt.Errorf("Classification skipped for transaction %s because %w. Reload it before retrying.", txn.ID, ErrTransactionChanged)
 	}
 	slog.DebugContext(ctx, "refreshed Firefly transaction before classification update",
 		"transaction_id", txn.ID, "live_splits", len(current.Splits), "updated_splits", updated, "outcome", outcome.Outcome)
@@ -628,6 +680,10 @@ func buildNotes(existing string, outcome UpdateOutcome) string {
 
 // fetchTransactions returns whole groups in which at least one split satisfies keep.
 func (c *Client) fetchTransactions(ctx context.Context, params url.Values, keep func(Split) bool) ([]Transaction, error) {
+	return c.fetchTransactionList(ctx, "/transactions", params, keep)
+}
+
+func (c *Client) fetchTransactionList(ctx context.Context, path string, params url.Values, keep func(Split) bool) ([]Transaction, error) {
 	var txns []Transaction
 	for page := 1; ; page++ {
 		p := url.Values{}
@@ -636,10 +692,10 @@ func (c *Client) fetchTransactions(ctx context.Context, params url.Values, keep 
 		}
 		p.Set("page", fmt.Sprintf("%d", page))
 
-		u := fmt.Sprintf("%s/api/v1/transactions?%s", c.baseURL, p.Encode())
+		u := fmt.Sprintf("%s/api/v1%s?%s", c.baseURL, path, p.Encode())
 		var resp transactionsResponse
 		if err := c.get(ctx, u, &resp); err != nil {
-			return nil, fmt.Errorf("get transactions page %d: %w", page, err)
+			return nil, fmt.Errorf("get %s page %d: %w", path, page, err)
 		}
 
 		for _, item := range resp.Data {
@@ -686,6 +742,15 @@ func toTransaction(item transactionData) Transaction {
 
 // --- HTTP helpers ---
 
+type httpStatusError struct {
+	code int
+	body string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.code, e.body)
+}
+
 func (c *Client) get(ctx context.Context, u string, out interface{}) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -702,7 +767,7 @@ func (c *Client) get(ctx context.Context, u string, out interface{}) error {
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return &httpStatusError{code: resp.StatusCode, body: string(body)}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

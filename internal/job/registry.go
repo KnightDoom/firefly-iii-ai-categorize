@@ -15,34 +15,80 @@ type Event struct {
 
 // Registry is a thread-safe in-memory store for Jobs with pub/sub support.
 type Registry struct {
-	mu   sync.RWMutex
-	jobs map[string]*Job
+	mu       sync.RWMutex
+	jobs     map[string]Job
+	latest   map[transactionKey]string
+	webhooks map[transactionKey]string
 
 	subMu       sync.Mutex
 	subscribers []chan Event
 }
 
-func NewRegistry() *Registry {
-	return &Registry{jobs: make(map[string]*Job)}
+type transactionKey struct {
+	instance string
+	id       string
 }
 
-func (r *Registry) Create(transactionID, batchID, destinationName, description string, amount *float64) *Job {
-	j := &Job{
-		ID:              uuid.New().String(),
-		BatchID:         batchID,
-		Status:          StatusQueued,
-		CreatedAt:       time.Now(),
-		UpdatedAt:       time.Now(),
-		TransactionID:   transactionID,
-		DestinationName: destinationName,
-		Description:     description,
-		Amount:          amount,
+type Request struct {
+	Instance        string
+	TransactionID   string
+	BatchID         string
+	DestinationName string
+	Description     string
+	Amount          *float64
+	Webhook         bool
+	SubmittedAt     time.Time // captured before loading the transaction from Firefly
+}
+
+func NewRegistry() *Registry {
+	return &Registry{
+		jobs: make(map[string]Job), latest: make(map[transactionKey]string), webhooks: make(map[transactionKey]string),
 	}
+}
+
+// WebhookJobID returns an existing attempt for a repeated transaction-created event.
+func (r *Registry) WebhookJobID(instance, transactionID string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.webhooks[transactionKey{instance, transactionID}]
+}
+
+// Enqueue gives each transaction at most one active job. Repeated webhook
+// deliveries reuse their original attempt, while explicit retries can run again.
+func (r *Registry) Enqueue(req Request) (Job, bool) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := transactionKey{req.Instance, req.TransactionID}
+	if previous, ok := r.jobs[r.latest[key]]; ok {
+		if previous.Status == StatusQueued || previous.Status == StatusInProgress ||
+			(!req.SubmittedAt.IsZero() && previous.UpdatedAt.After(req.SubmittedAt)) {
+			return previous, false
+		}
+	}
+	if req.Webhook {
+		if id := r.webhooks[key]; id != "" {
+			return r.jobs[id], false
+		}
+	}
+	now := time.Now()
+	j := Job{
+		ID:              uuid.New().String(),
+		BatchID:         req.BatchID,
+		Status:          StatusQueued,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		TransactionID:   req.TransactionID,
+		DestinationName: req.DestinationName,
+		Description:     req.Description,
+		Amount:          req.Amount,
+	}
 	r.jobs[j.ID] = j
-	r.mu.Unlock()
-	r.publish(Event{Type: "created", Job: j})
-	return j
+	r.latest[key] = j.ID
+	if req.Webhook {
+		r.webhooks[key] = j.ID
+	}
+	r.publish(Event{Type: "created", Job: &j})
+	return j, true
 }
 
 func (r *Registry) SetInProgress(id string) {
@@ -74,7 +120,10 @@ func (r *Registry) Get(id string) (*Job, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	j, ok := r.jobs[id]
-	return j, ok
+	if !ok {
+		return nil, false
+	}
+	return &j, true
 }
 
 func (r *Registry) List() []*Job {
@@ -82,7 +131,7 @@ func (r *Registry) List() []*Job {
 	defer r.mu.RUnlock()
 	jobs := make([]*Job, 0, len(r.jobs))
 	for _, j := range r.jobs {
-		jobs = append(jobs, j)
+		jobs = append(jobs, &j)
 	}
 	return jobs
 }
@@ -93,7 +142,7 @@ func (r *Registry) ListByBatch(batchID string) []*Job {
 	var jobs []*Job
 	for _, j := range r.jobs {
 		if j.BatchID == batchID {
-			jobs = append(jobs, j)
+			jobs = append(jobs, &j)
 		}
 	}
 	return jobs
@@ -123,16 +172,15 @@ func (r *Registry) Unsubscribe(ch chan Event) {
 
 func (r *Registry) update(id string, fn func(*Job)) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	j, ok := r.jobs[id]
-	if ok {
-		fn(j)
-		j.UpdatedAt = time.Now()
+	if !ok {
+		return
 	}
-	r.mu.Unlock()
-
-	if ok {
-		r.publish(Event{Type: "updated", Job: j})
-	}
+	fn(&j)
+	j.UpdatedAt = time.Now()
+	r.jobs[id] = j
+	r.publish(Event{Type: "updated", Job: &j})
 }
 
 func (r *Registry) publish(e Event) {

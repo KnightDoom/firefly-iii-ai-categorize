@@ -39,6 +39,7 @@ type Transaction struct {
 
 // UpdateOutcome carries classification results needed to update a transaction.
 type UpdateOutcome struct {
+	SkipRules      bool   // a saved category takes precedence over Firefly update rules
 	Outcome        string // "CLASSIFIED" | "ASSUMED" | "NEEDS_REVIEW"
 	Category       string
 	CategoryID     string
