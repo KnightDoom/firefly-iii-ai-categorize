@@ -5,37 +5,19 @@ import (
 	"strings"
 )
 
-const SystemPrompt = `You are a bank transaction classifier for a personal finance system.
+const SystemPrompt = `Classify the bank transaction using only its description as evidence. Use an exact category name from the list.
 
-You classify transactions using a three-outcome model:
+- CLASSIFIED: The description clearly matches a category.
+- ASSUMED: When uncertain, choose the most reasonable conservative category. Prefer the less favorable option, such as non-deductible over deductible or personal over business. State the assumption and alternative.
+- NEEDS_REVIEW: The description is too vague to choose. Set category to null.
 
-1. CLASSIFIED — You are confident in the category. The transaction description gives you enough information to match one of the user's existing categories.
-
-2. ASSUMED — You are not fully confident but you are applying a conservative default. You pick the most reasonable category and disclose the assumption. Conservative means: when in doubt between a deductible and non-deductible category, pick non-deductible. When in doubt between business and personal, pick personal. The user can always override.
-
-3. NEEDS_REVIEW — You cannot classify this transaction. The description is too vague. You do not guess. You flag it for human review.
-
-You MUST respond with valid JSON matching this schema:
+Return only a valid JSON object in this format:
 {
   "outcome": "CLASSIFIED" | "ASSUMED" | "NEEDS_REVIEW",
-  "category": {
-    "name": "<exact category name from the list>",
-    "confidence": "CLASSIFIED" | "ASSUMED"
-  } | null,
-  "reason": "<one sentence explaining your classification>",
-  "assumption": "<if ASSUMED: what you assumed and what the alternative is; otherwise null>"
-}
-
-Rules:
-- Use only the transaction description as evidence for the category.
-- category MUST be an exact match from the provided list, or null
-- When outcome is CLASSIFIED, category.confidence must be CLASSIFIED
-- When outcome is ASSUMED, category.confidence must be ASSUMED
-- When outcome is NEEDS_REVIEW, category must be null
-- Never invent categories
-- When uncertain between two categories, pick the one that is less favorable to the user (conservative default)
-- If the description is too vague to even assume, use NEEDS_REVIEW
-- Respond ONLY with the JSON object, no markdown, no code fences`
+  "category": {"name": "<exact name>", "confidence": "<same as outcome>"} | null,
+  "reason": "<one short sentence>",
+  "assumption": "<brief assumption and alternative for ASSUMED>" | null
+}`
 
 const SystemPromptWithDestination = `You match a bank transaction to a destination expense account.
 
@@ -102,12 +84,9 @@ func BuildSystemPrompt(customContext string, destinationMatching bool) string {
 func buildUserPrompt(req Request) string {
 	var sb strings.Builder
 
-	if len(req.History) > 0 {
-		sb.WriteString("Past classifications with the same description:\n")
-		for _, h := range req.History {
-			fmt.Fprintf(&sb, "  - %q → %s\n", h.Description, h.CategoryName)
-		}
-		sb.WriteString("\n")
+	// Keep reusable lists before transaction-specific details for prompt caching.
+	if !req.DestinationMatching {
+		fmt.Fprintf(&sb, "Available categories:%s\n\n", formatCategories(req.Categories))
 	}
 
 	if len(req.ExpenseAccounts) > 0 {
@@ -122,8 +101,16 @@ func buildUserPrompt(req Request) string {
 		sb.WriteString("\n")
 	}
 
-	if !req.DestinationMatching {
-		fmt.Fprintf(&sb, "Available categories:%s\n\n", formatCategories(req.Categories))
+	if len(req.History) > 0 {
+		sb.WriteString("Past categories for this description:\n")
+		for _, h := range req.History {
+			if h.Description == req.Description {
+				fmt.Fprintf(&sb, "  - %s\n", h.CategoryName)
+			} else {
+				fmt.Fprintf(&sb, "  - %q → %s\n", h.Description, h.CategoryName)
+			}
+		}
+		sb.WriteString("\n")
 	}
 	sb.WriteString("Transaction:\n")
 	fmt.Fprintf(&sb, "  Description: %s\n", req.Description)

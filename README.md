@@ -85,6 +85,8 @@ In the **Settings → AI Provider** section, choose a provider and enter your AP
 
 **OpenAI** — create a key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The default model is `gpt-4o-mini`, which is fast and inexpensive.
 
+Leave **Temperature** blank to use the model default. **Reasoning effort** can be set to **None** or **Low** on supported models such as `gpt-6-luna` to reduce reasoning token usage.
+
 **Google Gemini** — go to [aistudio.google.com](https://aistudio.google.com), sign in, and click **Get API key**. The default model is `gemini-3.1-flash`.
 
 **DeepSeek** — create an account at [platform.deepseek.com](https://platform.deepseek.com), go to **API keys**, and generate a new key. The default model is `deepseek-chat`.

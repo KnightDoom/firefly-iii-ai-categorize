@@ -17,9 +17,11 @@ type Config struct {
 
 	AIProvider string // "openai" | "gemini" | "deepseek"
 
-	OpenAIKey     string
-	OpenAIModel   string
-	OpenAIBaseURL string
+	OpenAIKey             string
+	OpenAIModel           string
+	OpenAIBaseURL         string
+	OpenAITemperature     *float32
+	OpenAIReasoningEffort string
 
 	GeminiKey   string
 	GeminiModel string
@@ -120,6 +122,8 @@ func ApplyStored(cfg *Config, sc StoredConfig) {
 	}
 	// OpenAIBaseURL can legitimately be empty; only apply if stored
 	cfg.OpenAIBaseURL = sc.OpenAIBaseURL
+	cfg.OpenAITemperature = sc.OpenAITemperature
+	cfg.OpenAIReasoningEffort = sc.OpenAIReasoningEffort
 	if sc.GeminiKey != "" {
 		cfg.GeminiKey = sc.GeminiKey
 	}

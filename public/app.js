@@ -1848,6 +1848,8 @@ async function loadSettings() {
         $('#openai-key-hint').toggle(!!d.openai_key_set);
         $('#cfg-openai-model').val(d.openai_model || '');
         $('#cfg-openai-base-url').val(d.openai_base_url || '');
+        $('#cfg-openai-temperature').val(d.openai_temperature == null ? '' : d.openai_temperature);
+        $('#cfg-openai-reasoning-effort').val(d.openai_reasoning_effort || '');
         $('#cfg-gemini-key').val('');
         $('#gemini-key-hint').toggle(!!d.gemini_key_set);
         $('#cfg-gemini-model').val(d.gemini_model || '');
@@ -1940,6 +1942,10 @@ async function saveSettings() {
         if (k) payload.openai_api_key = k;
         if (m) payload.openai_model = m;
         payload.openai_base_url = b;
+        var temperature = document.getElementById('cfg-openai-temperature');
+        if (!temperature.reportValidity()) return;
+        payload.openai_temperature = temperature.value === '' ? null : temperature.valueAsNumber;
+        payload.openai_reasoning_effort = $('#cfg-openai-reasoning-effort').val();
     } else if (p === 'gemini') {
         var k = $('#cfg-gemini-key').val(), m = $('#cfg-gemini-model').val().trim();
         if (k) payload.gemini_api_key = k;

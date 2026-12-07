@@ -2,15 +2,17 @@ package classifier
 
 // BuildParams holds the fields needed to construct any Classifier implementation.
 type BuildParams struct {
-	Provider      string
-	OpenAIKey     string
-	OpenAIModel   string
-	OpenAIBaseURL string
-	GeminiKey     string
-	GeminiModel   string
-	DeepseekKey   string
-	DeepseekModel string
-	CustomContext string // optional free-text context appended to the system prompt
+	Provider              string
+	OpenAIKey             string
+	OpenAIModel           string
+	OpenAIBaseURL         string
+	OpenAITemperature     *float32
+	OpenAIReasoningEffort string
+	GeminiKey             string
+	GeminiModel           string
+	DeepseekKey           string
+	DeepseekModel         string
+	CustomContext         string // optional free-text context appended to the system prompt
 }
 
 // Build constructs the appropriate Classifier for the given provider.
@@ -21,6 +23,6 @@ func Build(p BuildParams) (Classifier, error) {
 	case "deepseek":
 		return NewDeepseek(p.DeepseekKey, p.DeepseekModel, p.CustomContext), nil
 	default:
-		return NewOpenAI(p.OpenAIKey, p.OpenAIModel, p.OpenAIBaseURL, p.CustomContext), nil
+		return NewOpenAI(p.OpenAIKey, p.OpenAIModel, p.OpenAIBaseURL, p.CustomContext, p.OpenAITemperature, p.OpenAIReasoningEffort), nil
 	}
 }

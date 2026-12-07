@@ -395,19 +395,21 @@ func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
 // --- Config API ---
 
 type configResponse struct {
-	FireflyURL          string `json:"firefly_url"`
-	FireflyTokenSet     bool   `json:"firefly_token_set"`
-	AIProvider          string `json:"ai_provider"`
-	OpenAIKeySet        bool   `json:"openai_key_set"`
-	OpenAIModel         string `json:"openai_model"`
-	OpenAIBaseURL       string `json:"openai_base_url"`
-	GeminiKeySet        bool   `json:"gemini_key_set"`
-	GeminiModel         string `json:"gemini_model"`
-	DeepseekKeySet      bool   `json:"deepseek_key_set"`
-	DeepseekModel       string `json:"deepseek_model"`
-	TagPrefix           string `json:"tag_prefix"`
-	CustomSystemContext string `json:"custom_system_context"`
-	Configured          bool   `json:"configured"`
+	FireflyURL            string   `json:"firefly_url"`
+	FireflyTokenSet       bool     `json:"firefly_token_set"`
+	AIProvider            string   `json:"ai_provider"`
+	OpenAIKeySet          bool     `json:"openai_key_set"`
+	OpenAIModel           string   `json:"openai_model"`
+	OpenAIBaseURL         string   `json:"openai_base_url"`
+	OpenAITemperature     *float32 `json:"openai_temperature"`
+	OpenAIReasoningEffort string   `json:"openai_reasoning_effort"`
+	GeminiKeySet          bool     `json:"gemini_key_set"`
+	GeminiModel           string   `json:"gemini_model"`
+	DeepseekKeySet        bool     `json:"deepseek_key_set"`
+	DeepseekModel         string   `json:"deepseek_model"`
+	TagPrefix             string   `json:"tag_prefix"`
+	CustomSystemContext   string   `json:"custom_system_context"`
+	Configured            bool     `json:"configured"`
 
 	DestinationMatchEnabled bool `json:"destination_match_enabled"`
 
@@ -422,19 +424,21 @@ type configResponse struct {
 func (h *Handler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	cfg := h.effectiveConfig()
 	writeJSON(w, http.StatusOK, configResponse{
-		FireflyURL:          cfg.FireflyURL,
-		FireflyTokenSet:     cfg.FireflyToken != "",
-		AIProvider:          cfg.AIProvider,
-		OpenAIKeySet:        cfg.OpenAIKey != "",
-		OpenAIModel:         cfg.OpenAIModel,
-		OpenAIBaseURL:       cfg.OpenAIBaseURL,
-		GeminiKeySet:        cfg.GeminiKey != "",
-		GeminiModel:         cfg.GeminiModel,
-		DeepseekKeySet:      cfg.DeepseekKey != "",
-		DeepseekModel:       cfg.DeepseekModel,
-		TagPrefix:           cfg.TagPrefix,
-		CustomSystemContext: cfg.CustomSystemContext,
-		Configured:          cfg.IsConfigured(),
+		FireflyURL:            cfg.FireflyURL,
+		FireflyTokenSet:       cfg.FireflyToken != "",
+		AIProvider:            cfg.AIProvider,
+		OpenAIKeySet:          cfg.OpenAIKey != "",
+		OpenAIModel:           cfg.OpenAIModel,
+		OpenAIBaseURL:         cfg.OpenAIBaseURL,
+		OpenAITemperature:     cfg.OpenAITemperature,
+		OpenAIReasoningEffort: cfg.OpenAIReasoningEffort,
+		GeminiKeySet:          cfg.GeminiKey != "",
+		GeminiModel:           cfg.GeminiModel,
+		DeepseekKeySet:        cfg.DeepseekKey != "",
+		DeepseekModel:         cfg.DeepseekModel,
+		TagPrefix:             cfg.TagPrefix,
+		CustomSystemContext:   cfg.CustomSystemContext,
+		Configured:            cfg.IsConfigured(),
 
 		DestinationMatchEnabled: cfg.DestinationMatchEnabled,
 
@@ -447,22 +451,22 @@ func (h *Handler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// configUpdateRequest uses pointer types so absent fields (null/missing) mean
-// "keep existing". For strings an explicit empty value clears the field; for
-// ints a value of 0 or less is rejected.
+// Pointer fields default to keeping the existing value when omitted or null.
 type configUpdateRequest struct {
-	FireflyURL          *string `json:"firefly_url"`
-	FireflyToken        *string `json:"firefly_token"`
-	AIProvider          *string `json:"ai_provider"`
-	OpenAIKey           *string `json:"openai_api_key"`
-	OpenAIModel         *string `json:"openai_model"`
-	OpenAIBaseURL       *string `json:"openai_base_url"`
-	GeminiKey           *string `json:"gemini_api_key"`
-	GeminiModel         *string `json:"gemini_model"`
-	DeepseekKey         *string `json:"deepseek_api_key"`
-	DeepseekModel       *string `json:"deepseek_model"`
-	TagPrefix           *string `json:"tag_prefix"`
-	CustomSystemContext *string `json:"custom_system_context"`
+	FireflyURL            *string         `json:"firefly_url"`
+	FireflyToken          *string         `json:"firefly_token"`
+	AIProvider            *string         `json:"ai_provider"`
+	OpenAIKey             *string         `json:"openai_api_key"`
+	OpenAIModel           *string         `json:"openai_model"`
+	OpenAIBaseURL         *string         `json:"openai_base_url"`
+	OpenAITemperature     json.RawMessage `json:"openai_temperature"` // Explicit null uses the model default.
+	OpenAIReasoningEffort *string         `json:"openai_reasoning_effort"`
+	GeminiKey             *string         `json:"gemini_api_key"`
+	GeminiModel           *string         `json:"gemini_model"`
+	DeepseekKey           *string         `json:"deepseek_api_key"`
+	DeepseekModel         *string         `json:"deepseek_model"`
+	TagPrefix             *string         `json:"tag_prefix"`
+	CustomSystemContext   *string         `json:"custom_system_context"`
 
 	DestinationMatchEnabled *bool `json:"destination_match_enabled"`
 
@@ -484,6 +488,28 @@ func (h *Handler) putConfig(w http.ResponseWriter, r *http.Request) {
 	// Merge non-nil fields from the request into the existing stored config.
 	existing := h.store.Get()
 	updated := mergeConfigUpdate(existing, req)
+	if req.OpenAITemperature != nil {
+		var temperature *float64
+		if err := json.Unmarshal(req.OpenAITemperature, &temperature); err != nil ||
+			(temperature != nil && (*temperature < 0 || *temperature > 2)) {
+			http.Error(w, "OpenAI temperature must be a number from 0 to 2 or null", http.StatusBadRequest)
+			return
+		}
+		updated.OpenAITemperature = nil
+		if temperature != nil {
+			value := float32(*temperature)
+			updated.OpenAITemperature = &value
+		}
+	}
+	if req.OpenAIReasoningEffort != nil {
+		switch *req.OpenAIReasoningEffort {
+		case "", "none", "low":
+			updated.OpenAIReasoningEffort = *req.OpenAIReasoningEffort
+		default:
+			http.Error(w, "OpenAI reasoning effort must be empty, none, or low", http.StatusBadRequest)
+			return
+		}
+	}
 
 	if err := h.store.Save(updated); err != nil {
 		http.Error(w, fmt.Sprintf("failed to save config: %v", err), http.StatusInternalServerError)
@@ -1226,15 +1252,17 @@ func (h *Handler) reloadClients() error {
 	ca := cache.New(fc, cfg.HistoryCacheTTL, cfg.HistoryLookbackDays)
 
 	cl, err := classifier.Build(classifier.BuildParams{
-		Provider:      cfg.AIProvider,
-		OpenAIKey:     cfg.OpenAIKey,
-		OpenAIModel:   cfg.OpenAIModel,
-		OpenAIBaseURL: cfg.OpenAIBaseURL,
-		GeminiKey:     cfg.GeminiKey,
-		GeminiModel:   cfg.GeminiModel,
-		DeepseekKey:   cfg.DeepseekKey,
-		DeepseekModel: cfg.DeepseekModel,
-		CustomContext: cfg.ClassificationContext(),
+		Provider:              cfg.AIProvider,
+		OpenAIKey:             cfg.OpenAIKey,
+		OpenAIModel:           cfg.OpenAIModel,
+		OpenAIBaseURL:         cfg.OpenAIBaseURL,
+		OpenAITemperature:     cfg.OpenAITemperature,
+		OpenAIReasoningEffort: cfg.OpenAIReasoningEffort,
+		GeminiKey:             cfg.GeminiKey,
+		GeminiModel:           cfg.GeminiModel,
+		DeepseekKey:           cfg.DeepseekKey,
+		DeepseekModel:         cfg.DeepseekModel,
+		CustomContext:         cfg.ClassificationContext(),
 	})
 	if err != nil {
 		// Set firefly client even if AI fails — categories/transactions still work.

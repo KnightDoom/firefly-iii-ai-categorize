@@ -109,15 +109,17 @@ func runBatch(cfg *config.Config, store *config.Store, reg *job.Registry, pool *
 	}
 
 	cl, err := classifier.Build(classifier.BuildParams{
-		Provider:      cfg.AIProvider,
-		OpenAIKey:     cfg.OpenAIKey,
-		OpenAIModel:   cfg.OpenAIModel,
-		OpenAIBaseURL: cfg.OpenAIBaseURL,
-		GeminiKey:     cfg.GeminiKey,
-		GeminiModel:   cfg.GeminiModel,
-		DeepseekKey:   cfg.DeepseekKey,
-		DeepseekModel: cfg.DeepseekModel,
-		CustomContext: cfg.ClassificationContext(),
+		Provider:              cfg.AIProvider,
+		OpenAIKey:             cfg.OpenAIKey,
+		OpenAIModel:           cfg.OpenAIModel,
+		OpenAIBaseURL:         cfg.OpenAIBaseURL,
+		OpenAITemperature:     cfg.OpenAITemperature,
+		OpenAIReasoningEffort: cfg.OpenAIReasoningEffort,
+		GeminiKey:             cfg.GeminiKey,
+		GeminiModel:           cfg.GeminiModel,
+		DeepseekKey:           cfg.DeepseekKey,
+		DeepseekModel:         cfg.DeepseekModel,
+		CustomContext:         cfg.ClassificationContext(),
 	})
 	if err != nil {
 		slog.Error("batch: classifier init failed", "error", err)
