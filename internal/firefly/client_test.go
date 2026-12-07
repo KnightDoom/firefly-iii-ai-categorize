@@ -42,7 +42,7 @@ func TestUpdateTransactionUsesLiveSplits(t *testing.T) {
 				switch r.Method {
 				case http.MethodGet:
 					fmt.Fprint(w, `{"data":{"id":"group","attributes":{"group_title":"Live title","transactions":[
-						{"transaction_journal_id":"1","category_id":"0","tags":["live"],"notes":"Keep this"},
+						{"transaction_journal_id":"1","category_id":"0","tags":["live","ai:failed"],"notes":"Keep this"},
 						{"transaction_journal_id":"2","category_id":"17","tags":["edited"]},
 						{"transaction_journal_id":"3","tags":["new split"]}
 					]}}}`)

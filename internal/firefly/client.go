@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -547,6 +548,15 @@ var ErrTransactionChanged = errors.New("its category, description, or splits cha
 
 // UpdateTransaction writes classification results using the latest Firefly group.
 func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome UpdateOutcome) error {
+	return c.updateTransaction(ctx, txn, outcome, false)
+}
+
+// MarkClassificationFailed adds the failure tag without changing the classification.
+func (c *Client) MarkClassificationFailed(ctx context.Context, txn Transaction) error {
+	return c.updateTransaction(ctx, txn, UpdateOutcome{}, true)
+}
+
+func (c *Client) updateTransaction(ctx context.Context, txn Transaction, outcome UpdateOutcome, failed bool) error {
 	unlock := c.lockTransaction(txn.ID)
 	defer unlock()
 
@@ -563,6 +573,7 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 		originalSplits[split.JournalID] = split
 	}
 	tag := c.tagForOutcome(outcome.Outcome)
+	failedTag := c.tagPrefix + ":failed"
 
 	type splitUpdate struct {
 		TransactionJournalID string   `json:"transaction_journal_id"`
@@ -580,6 +591,7 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 
 	b := body{ApplyRules: !outcome.SkipRules && outcome.Outcome != "", FireWebhooks: false, GroupTitle: groupTitle(current)}
 	updated := 0
+	failureTagAdded := false
 	for _, s := range current.Splits {
 		tags := make([]string, len(s.Tags))
 		copy(tags, s.Tags)
@@ -595,11 +607,20 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 		}
 		updated++
 
+		if failed {
+			if !contains(tags, failedTag) {
+				su.Tags = append(tags, failedTag)
+				failureTagAdded = true
+			}
+			b.Transactions = append(b.Transactions, su)
+			continue
+		}
+
 		if outcome.Outcome != "" {
 			kept := tags[:0]
 			for _, existing := range tags {
 				switch existing {
-				case c.tagPrefix + ":classified", c.tagPrefix + ":assumed", c.tagPrefix + ":needs-review", reviewed:
+				case c.tagPrefix + ":classified", c.tagPrefix + ":assumed", c.tagPrefix + ":needs-review", reviewed, failedTag:
 				default:
 					kept = append(kept, existing)
 				}
@@ -607,13 +628,9 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 			tags = append(kept, tag)
 		}
 		if outcome.DestinationID != "" {
-			kept := tags[:0]
-			for _, existing := range tags {
-				if existing != c.tagPrefix+":dest-assumed" {
-					kept = append(kept, existing)
-				}
-			}
-			tags = kept
+			tags = slices.DeleteFunc(tags, func(tag string) bool {
+				return tag == c.tagPrefix+":dest-assumed" || tag == failedTag
+			})
 		}
 		// When destination was assumed (not classified), tag it for human review.
 		if outcome.DestConfidence == "ASSUMED" && outcome.DestinationID != "" {
@@ -637,6 +654,9 @@ func (c *Client) UpdateTransaction(ctx context.Context, txn Transaction, outcome
 	}
 	if updated == 0 {
 		return fmt.Errorf("Classification skipped for transaction %s because %w. Reload it before retrying.", txn.ID, ErrTransactionChanged)
+	}
+	if failed && !failureTagAdded {
+		return nil
 	}
 	slog.DebugContext(ctx, "refreshed Firefly transaction before classification update",
 		"transaction_id", txn.ID, "live_splits", len(current.Splits), "updated_splits", updated, "outcome", outcome.Outcome)

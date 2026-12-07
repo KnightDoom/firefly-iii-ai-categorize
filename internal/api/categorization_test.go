@@ -13,10 +13,74 @@ import (
 	"time"
 
 	"github.com/openaccountants/firefly-iii-ai-categorize/internal/config"
+	"github.com/openaccountants/firefly-iii-ai-categorize/internal/firefly"
 	"github.com/openaccountants/firefly-iii-ai-categorize/internal/job"
 	"github.com/openaccountants/firefly-iii-ai-categorize/internal/pipeline"
 	"github.com/openaccountants/firefly-iii-ai-categorize/internal/worker"
 )
+
+func TestRetryFailedJobs(t *testing.T) {
+	reg := job.NewRegistry()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/transactions/")
+		switch id {
+		case "10", "11":
+			fmt.Fprintf(w, `{"data":{"id":%q,"attributes":{"transactions":[{"type":"withdrawal","description":"Expense","amount":"10"}]}}}`, id)
+		case "12":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("looked up ineligible transaction %s", id)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	fc := firefly.New(server.URL, "test", "ai")
+	h := &Handler{
+		baseCfg:   &config.Config{},
+		registry:  reg,
+		fc:        fc,
+		pipe:      pipeline.New(fc, nil, nil, reg, 0, false, nil),
+		batchPool: worker.NewPool(1, 4), // Keep retries queued so their states can be inspected.
+	}
+	defer h.batchPool.Shutdown()
+	recordFailure := func(instance, id string) {
+		t.Helper()
+		j, queued := reg.Enqueue(job.Request{Instance: instance, TransactionID: id})
+		if !queued {
+			t.Fatalf("could not seed failed transaction %s", id)
+		}
+		reg.SetFailed(j.ID, "classification failed")
+	}
+	for _, id := range []string{"10", "11", "12", "13", "14"} {
+		recordFailure(fc.Instance(), id)
+	}
+	recordFailure(fc.Instance(), "13")                                     // A manual retry also failed.
+	reg.Enqueue(job.Request{Instance: fc.Instance(), TransactionID: "14"}) // A retry is already queued.
+	recordFailure("other Firefly instance", "15")
+
+	router := h.Router()
+	retry := func(wantQueued, wantUnavailable int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/jobs/retry-failed", nil))
+		var result struct {
+			Enqueued    int `json:"enqueued"`
+			Unavailable int `json:"unavailable"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusAccepted ||
+			result.Enqueued != wantQueued || result.Unavailable != wantUnavailable {
+			t.Fatalf("retry submission: HTTP %d %s", rec.Code, rec.Body)
+		}
+	}
+	retry(2, 1)
+	for _, j := range reg.List() {
+		if j.BatchID != "" {
+			reg.SetFailed(j.ID, "retry failed")
+		}
+	}
+	retry(0, 1) // The unavailable transaction remains eligible, while both queued retries are excluded.
+}
 
 func TestCategoryCorrectionAndResubmission(t *testing.T) {
 	type update struct {

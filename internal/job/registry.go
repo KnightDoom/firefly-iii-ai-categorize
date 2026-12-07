@@ -38,6 +38,7 @@ type Request struct {
 	Amount          *float64
 	Webhook         bool
 	SubmittedAt     time.Time // captured before loading the transaction from Firefly
+	RetryOf         string    // require this job to still be an eligible failure
 }
 
 func NewRegistry() *Registry {
@@ -59,7 +60,11 @@ func (r *Registry) Enqueue(req Request) (Job, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := transactionKey{req.Instance, req.TransactionID}
-	if previous, ok := r.jobs[r.latest[key]]; ok {
+	previous, exists := r.jobs[r.latest[key]]
+	if req.RetryOf != "" && (previous.ID != req.RetryOf || !previous.canRetryInBulk()) {
+		return previous, false
+	}
+	if exists {
 		if previous.Status == StatusQueued || previous.Status == StatusInProgress ||
 			(!req.SubmittedAt.IsZero() && previous.UpdatedAt.After(req.SubmittedAt)) {
 			return previous, false
@@ -81,6 +86,7 @@ func (r *Registry) Enqueue(req Request) (Job, bool) {
 		DestinationName: req.DestinationName,
 		Description:     req.Description,
 		Amount:          req.Amount,
+		retried:         previous.retried || previous.Status == StatusFailed,
 	}
 	r.jobs[j.ID] = j
 	r.latest[key] = j.ID
@@ -89,6 +95,23 @@ func (r *Registry) Enqueue(req Request) (Job, bool) {
 	}
 	r.publish(Event{Type: "created", Job: &j})
 	return j, true
+}
+
+func (j Job) canRetryInBulk() bool {
+	return j.Status == StatusFailed && !j.retried
+}
+
+// FailedForRetry returns current failures that have never been retried.
+func (r *Registry) FailedForRetry(instance string) []Job {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var failed []Job
+	for key, id := range r.latest {
+		if j := r.jobs[id]; key.instance == instance && j.canRetryInBulk() {
+			failed = append(failed, j)
+		}
+	}
+	return failed
 }
 
 func (r *Registry) SetInProgress(id string) {

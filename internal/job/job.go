@@ -35,4 +35,6 @@ type Job struct {
 	DestinationAction  string `json:"destination_action,omitempty"` // "MATCH" or "CREATE"
 
 	Error string `json:"error,omitempty"`
+
+	retried bool // this transaction has already started a new attempt after a failure
 }

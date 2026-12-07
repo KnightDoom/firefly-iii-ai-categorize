@@ -304,6 +304,33 @@ function updateStats() {
 }
 
 // ─── Retry failed job ──────────────────────────────────────────────────────
+async function retryFailedJobs(btn) {
+    var status = document.getElementById('retry-failed-status');
+    var label = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa fa-spinner fa-spin" aria-hidden="true"></i> Queuing retries…';
+    status.className = 'text-muted';
+    status.textContent = '';
+    try {
+        var res = await fetch('/jobs/retry-failed', {method: 'POST'});
+        if (!res.ok) throw new Error((await res.text()).trim());
+        var result = await res.json();
+        var queued = result.enqueued === 1 ? 'Queued 1 retry.' : 'Queued ' + result.enqueued + ' retries.';
+        if (result.unavailable) {
+            status.className = 'text-warning';
+            status.textContent = queued + ' Could not load ' + result.unavailable + ' from Firefly.';
+        } else {
+            status.textContent = result.enqueued ? queued : 'No failed transactions awaiting a first retry.';
+        }
+    } catch (e) {
+        status.className = 'text-danger';
+        status.textContent = 'Could not queue retries. ' + e.message;
+    } finally {
+        btn.innerHTML = label;
+        btn.disabled = false;
+    }
+}
+
 async function retryJob(jobId, transactionId, btn) {
     btn.disabled = true;
     btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Retrying…';

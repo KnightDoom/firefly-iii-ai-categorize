@@ -77,6 +77,7 @@ func (h *Handler) Router() http.Handler {
 	// Job endpoints
 	r.Get("/jobs", h.listJobs)
 	r.Get("/jobs/{id}", h.getJob)
+	r.Post("/jobs/retry-failed", h.retryFailedJobs)
 
 	// API endpoints for the UI
 	r.Get("/api/config", h.getConfig)
@@ -254,8 +255,9 @@ type batchRequest struct {
 
 func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 	submittedAt := time.Now()
-	fc := h.getFC()
-	pipe := h.getPipe()
+	h.mu.RLock()
+	fc, pipe := h.fc, h.pipe
+	h.mu.RUnlock()
 	if fc == nil || pipe == nil {
 		http.Error(w, "not configured — set up credentials in Settings", http.StatusServiceUnavailable)
 		return
@@ -321,21 +323,12 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 	pipeOpts.IgnoreCategoryHistory = req.Force
 
 	for _, txn := range unique {
-		first := txn.Splits[0]
-		j, queued := h.registry.Enqueue(job.Request{
-			Instance: fc.Instance(), TransactionID: txn.ID, BatchID: batchID, SubmittedAt: submittedAt,
-			DestinationName: first.DestinationName, Description: first.Description, Amount: parseAmount(first.Amount),
-		})
-		if !queued {
+		if !h.enqueueBatchJob(pipe, txn, pipeOpts, job.Request{
+			Instance: fc.Instance(), BatchID: batchID, SubmittedAt: submittedAt,
+		}) {
 			alreadyQueued++
 			continue
 		}
-		h.batchPool.Submit(worker.Task{
-			JobID: j.ID,
-			Execute: func(ctx context.Context) error {
-				return pipe.RunWithOptions(ctx, &j, txn, pipeOpts)
-			},
-		})
 		enqueued++
 	}
 
@@ -343,6 +336,59 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 		"batch_id":       batchID,
 		"enqueued":       enqueued,
 		"already_queued": alreadyQueued,
+	})
+}
+
+func (h *Handler) enqueueBatchJob(pipe *pipeline.Pipeline, txn firefly.Transaction, opts pipeline.RunOptions, req job.Request) bool {
+	first := txn.Splits[0]
+	req.TransactionID = txn.ID
+	req.DestinationName = first.DestinationName
+	req.Description = first.Description
+	req.Amount = parseAmount(first.Amount)
+	j, queued := h.registry.Enqueue(req)
+	if queued {
+		h.batchPool.Submit(worker.Task{
+			JobID: j.ID,
+			Execute: func(ctx context.Context) error {
+				return pipe.RunWithOptions(ctx, &j, txn, opts)
+			},
+		})
+	}
+	return queued
+}
+
+func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	fc, pipe := h.fc, h.pipe
+	h.mu.RUnlock()
+	if fc == nil || pipe == nil {
+		http.Error(w, "not configured — set up credentials in Settings", http.StatusServiceUnavailable)
+		return
+	}
+
+	batchID := uuid.New().String()
+	opts := pipeline.RunOptions{ClassifyCategory: true, MatchDestination: pipe.DestinationMatchEnabled(), IgnoreCategoryHistory: true}
+	enqueued, unavailable := 0, 0
+	for _, failed := range h.registry.FailedForRetry(fc.Instance()) {
+		if r.Context().Err() != nil {
+			return
+		}
+		txn, err := fc.GetTransaction(r.Context(), failed.TransactionID)
+		if err != nil || txn.ID != failed.TransactionID || len(txn.Splits) == 0 {
+			slog.WarnContext(r.Context(), "retry: could not load transaction", "transaction_id", failed.TransactionID, "error", err)
+			unavailable++
+			continue
+		}
+		if h.enqueueBatchJob(pipe, txn, opts, job.Request{
+			Instance: fc.Instance(), BatchID: batchID, RetryOf: failed.ID,
+		}) {
+			enqueued++
+		}
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]interface{}{
+		"enqueued":    enqueued,
+		"unavailable": unavailable,
 	})
 }
 

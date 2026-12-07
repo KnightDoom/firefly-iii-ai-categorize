@@ -129,7 +129,7 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 	if opts.ClassifyCategory {
 		categories, err := p.getCategories(ctx)
 		if err != nil {
-			p.registry.SetFailed(j.ID, err.Error())
+			p.failJob(ctx, j, txn, err)
 			return fmt.Errorf("get categories: %w", err)
 		}
 		historyCategory, count := "", 0
@@ -178,7 +178,7 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 				Categories: clCats, Description: first.Description, History: promptHistory,
 			})
 			if err != nil {
-				p.registry.SetFailed(j.ID, err.Error())
+				p.failJob(ctx, j, txn, err)
 				return fmt.Errorf("classify category: %w", err)
 			}
 			record(result)
@@ -220,7 +220,7 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 				ExpenseAccounts: clAccounts, DestinationMatching: true,
 			})
 			if err != nil {
-				p.registry.SetFailed(j.ID, err.Error())
+				p.failJob(ctx, j, txn, err)
 				return fmt.Errorf("match destination: %w", err)
 			}
 			record(result)
@@ -281,7 +281,7 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 				strings.Join(rawPrompts, "\n\n"), strings.Join(rawResponses, "\n\n"), "", "")
 			return nil
 		}
-		p.registry.SetFailed(j.ID, err.Error())
+		p.failJob(ctx, j, txn, err)
 		return fmt.Errorf("update transaction: %w", err)
 	}
 
@@ -311,6 +311,13 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 		strings.Join(rawPrompts, "\n\n"), strings.Join(rawResponses, "\n\n"), destAccount, destAction)
 	slog.Info("transaction classified", "id", transactionID, "outcome", finishedOutcome, "category", outcome.Category)
 	return nil
+}
+
+func (p *Pipeline) failJob(ctx context.Context, j *job.Job, txn firefly.Transaction, cause error) {
+	if err := p.firefly.MarkClassificationFailed(ctx, txn); err != nil {
+		slog.WarnContext(ctx, "could not tag failed transaction", "transaction_id", txn.ID, "error", err)
+	}
+	p.registry.SetFailed(j.ID, cause.Error())
 }
 
 // tryHistoryMatch reuses a category if at least one confident entry matches
