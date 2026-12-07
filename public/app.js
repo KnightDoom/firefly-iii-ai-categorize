@@ -1471,7 +1471,14 @@ function onReviewCategoryKey(event, input) {
     var active = document.getElementById(input.getAttribute('aria-activedescendant'));
     var list = input.nextElementSibling;
 
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (key === 'ArrowRight') {
+        var first = list.firstElementChild;
+        if (!first || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+            || input.selectionStart !== input.value.length || input.selectionEnd !== input.value.length) return;
+        event.preventDefault();
+        finishReviewCategory(input, reviewCategories[first.dataset.index]);
+        input.setSelectionRange(input.value.length, input.value.length);
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
         event.preventDefault();
         if (input.getAttribute('aria-expanded') === 'false') {
             showReviewCategoryMatches(input, input.value === input.defaultValue ? '' : input.value);
@@ -1486,8 +1493,8 @@ function onReviewCategoryKey(event, input) {
         next.scrollIntoView({block: 'nearest'});
     } else if (key === 'Enter' || key === 'Escape') {
         event.preventDefault();
-        var category = active && reviewCategories[active.dataset.index];
-        finishReviewCategory(input, key === 'Enter' ? category : null, key === 'Escape');
+        var option = key === 'Enter' ? (active || list.firstElementChild) : null;
+        finishReviewCategory(input, option && reviewCategories[option.dataset.index], key === 'Escape');
         input.select();
     }
 }
