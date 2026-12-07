@@ -204,6 +204,33 @@ pre.detail-pre {
     padding: 8px 10px !important;
 }
 
+.review-category-picker {
+    position: relative;
+}
+
+.review-category-picker .dropdown-menu {
+    width: 100%;
+    min-width: 0;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.review-category-picker [aria-expanded="true"] + .dropdown-menu {
+    display: block;
+}
+
+.review-category-picker [role="option"] {
+    padding: 4px 10px;
+    cursor: pointer;
+    overflow-wrap: break-word;
+}
+
+.review-category-picker [role="option"]:hover,
+.review-category-picker [aria-selected="true"] {
+    color: #fff;
+    background: #367fa9;
+}
+
 .review-skip-btn {
     flex-shrink: 0;
     margin-left: 6px;

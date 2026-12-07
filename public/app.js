@@ -965,13 +965,6 @@ function renderDestReviewGroup(g) {
         }
     }
 
-    var cats = reviewCategories || [];
-    var catOptions = '<option value="" disabled selected hidden>—</option>'
-        + cats.map(function (c) {
-            var sel = (g.category_id && c.id === g.category_id) ? ' selected' : '';
-            return '<option value="' + esc(c.id) + '"' + sel + '>' + esc(c.name) + '</option>';
-        }).join('');
-
     // Build destination input.
     var matchedAttr = currentDestID ? ' data-matched-id="' + esc(currentDestID) + '"' : '';
     var acctDataOptions = accts.map(function (a) {
@@ -1000,11 +993,7 @@ function renderDestReviewGroup(g) {
         + '<table class="table table-condensed" style="margin-bottom:6px">'
         + '<tbody>' + txnRows + '</tbody>'
         + '</table>'
-        + '<label for="review-cat-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
-        + '<i class="fa fa-bookmark-o"></i> Category</label>'
-        + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
-        + catOptions
-        + '</select>'
+        + renderReviewCategory(gi, g.category_id)
         + ((g.description || '').trim() ? '<div class="checkbox"><label>'
             + '<input type="checkbox" id="review-remember-' + gi + '"> Remember for this description'
             + '</label></div>' : '')
@@ -1311,12 +1300,6 @@ function renderReviewGroup(g, isAssumed) {
             + '<i class="fa fa-magic"></i> AI guessed: <strong>' + esc(g.category_name) + '</strong></p>'
         : '';
 
-    var catOptions = '<option value="" disabled selected hidden>—</option>'
-        + (reviewCategories || []).map(function (c) {
-            var sel = (isAssumed && g.category_id && c.id === g.category_id) ? ' selected' : '';
-            return '<option value="' + esc(c.id) + '"' + sel + '>' + esc(c.name) + '</option>';
-        }).join('');
-
     // Destination account controls — always available for manual review.
     var destHtml = '';
     {
@@ -1381,17 +1364,132 @@ function renderReviewGroup(g, isAssumed) {
         + '<table class="table table-condensed" style="margin-bottom:6px">'
         + '<tbody>' + txnRows + '</tbody>'
         + '</table>'
-        + '<label for="review-cat-' + gi + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
-        + '<i class="fa fa-bookmark-o"></i> Category</label>'
-        + '<select class="form-control input-sm" id="review-cat-' + gi + '" onchange="updateSubmitBar();onReviewCatChange(' + gi + ')">'
-        + catOptions
-        + '</select>'
+        + renderReviewCategory(gi, isAssumed ? g.category_id : '')
         + ((g.description || '').trim() ? '<div class="checkbox"><label>'
             + '<input type="checkbox" id="review-remember-' + gi + '"> Remember for this description'
             + '</label></div>' : '')
         + destHtml
         + '</div>'
         + '</div>';
+}
+
+function renderReviewCategory(gi, categoryID) {
+    var category = reviewCategories.find(function (c) { return c.id === categoryID; });
+    var id = 'review-cat-' + gi;
+    return '<label for="' + id + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
+        + '<i class="fa fa-bookmark-o"></i> Category</label>'
+        + '<div class="review-category-picker">'
+        + '<input type="text" class="form-control input-sm" id="' + id + '"'
+        + ' value="' + esc(category ? category.name : '') + '"'
+        + ' data-category-id="' + esc(category ? category.id : '') + '" placeholder="Search categories…"'
+        + ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + id + '-list"'
+        + ' autocomplete="off" spellcheck="false"'
+        + ' onfocus="this.select();showReviewCategoryMatches(this, \'\')"'
+        + ' oninput="showReviewCategoryMatches(this, this.value)"'
+        + ' onblur="finishReviewCategory(this)" onkeydown="onReviewCategoryKey(event, this)">'
+        + '<div class="dropdown-menu" id="' + id + '-list" role="listbox" aria-label="Categories"'
+        + ' onmousedown="if (event.target.closest(\'[role=option]\')) event.preventDefault()"'
+        + ' onclick="onReviewCategoryClick(event, this)"></div></div>';
+}
+
+function reviewCategoryScore(name, query) {
+    if (name === query) return 0;
+    if (name.startsWith(query)) return 1;
+    if (name.includes(query)) return 2;
+
+    var match = 0;
+    for (var i = 0; i < name.length; i++) {
+        if (name[i] === query[match]) match++;
+        if (match === query.length) return 3;
+    }
+
+    if (query.length >= 3 && [name].concat(name.split(/\s+/)).some(function (word) {
+        return isOneCategoryEdit(word, query);
+    })) return 4;
+    return -1;
+}
+
+function isOneCategoryEdit(word, query) {
+    if (Math.abs(word.length - query.length) > 1) return false;
+    var index = 0;
+    while (index < word.length && word[index] === query[index]) index++;
+
+    if (word.length > query.length) return word.slice(index + 1) === query.slice(index);
+    if (word.length < query.length) return word.slice(index) === query.slice(index + 1);
+    return word.slice(index + 1) === query.slice(index + 1)
+        || (word[index] === query[index + 1] && word[index + 1] === query[index]
+            && word.slice(index + 2) === query.slice(index + 2));
+}
+
+function showReviewCategoryMatches(input, value) {
+    var query = value.trim().toLowerCase();
+    var matches = reviewCategories.map(function (category, index) {
+        return {category: category, index: index, score: reviewCategoryScore(category.name.toLowerCase(), query)};
+    }).filter(function (match) {
+        return match.score >= 0;
+    }).sort(function (a, b) {
+        return a.score - b.score;
+    });
+    var list = input.nextElementSibling;
+    list.innerHTML = matches.map(function (match) {
+        return '<div id="' + input.id + '-option-' + match.index + '" data-index="' + match.index
+            + '" role="option" aria-selected="false">' + esc(match.category.name) + '</div>';
+    }).join('');
+    input.removeAttribute('aria-activedescendant');
+    input.setAttribute('aria-expanded', matches.length > 0 ? 'true' : 'false');
+    list.scrollTop = 0;
+}
+
+function finishReviewCategory(input, category, cancel) {
+    if (!category && !cancel && input.value !== input.defaultValue) {
+        var typed = input.value.trim().toLowerCase();
+        category = reviewCategories.find(function (c) { return c.name.trim().toLowerCase() === typed; });
+    }
+    if (category) {
+        input.dataset.categoryId = category.id;
+        input.defaultValue = category.name;
+        onReviewCatChange(input);
+        updateSubmitBar();
+    }
+    input.value = input.defaultValue;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    input.nextElementSibling.innerHTML = '';
+}
+
+function onReviewCategoryClick(event, list) {
+    var option = event.target.closest('[role=option]');
+    if (!option) return;
+    var input = list.previousElementSibling;
+    finishReviewCategory(input, reviewCategories[option.dataset.index]);
+    input.select();
+}
+
+function onReviewCategoryKey(event, input) {
+    if (event.isComposing) return;
+    var key = event.key;
+    var active = document.getElementById(input.getAttribute('aria-activedescendant'));
+    var list = input.nextElementSibling;
+
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+        event.preventDefault();
+        if (input.getAttribute('aria-expanded') === 'false') {
+            showReviewCategoryMatches(input, input.value === input.defaultValue ? '' : input.value);
+        }
+        var next = key === 'ArrowDown'
+            ? (active ? active.nextElementSibling : list.firstElementChild)
+            : (active ? active.previousElementSibling : list.lastElementChild);
+        if (!next) return;
+        if (active) active.setAttribute('aria-selected', 'false');
+        next.setAttribute('aria-selected', 'true');
+        input.setAttribute('aria-activedescendant', next.id);
+        next.scrollIntoView({block: 'nearest'});
+    } else if (key === 'Enter' || key === 'Escape') {
+        event.preventDefault();
+        var category = active && reviewCategories[active.dataset.index];
+        finishReviewCategory(input, key === 'Enter' ? category : null, key === 'Escape');
+        input.select();
+    }
 }
 
 // On first focus: clear any pre-filled value so the user can start fresh.
@@ -1485,15 +1583,10 @@ function refreshDatalists() {
 
 // When the category changes on a review card, hide the destination controls
 // if "Transfers" is selected (transfers are handled in the Transfers section).
-function onReviewCatChange(gi) {
-    var sel = document.getElementById('review-cat-' + gi);
-    if (!sel) return;
-    var el = document.getElementById('review-group-' + gi);
-    if (!el) return;
-    var selectedText = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
-    var destContainer = el.querySelector('.review-dest-container');
+function onReviewCatChange(input) {
+    var destContainer = input.closest('.review-group').querySelector('.review-dest-container');
     if (!destContainer) return;
-    destContainer.style.display = (selectedText.toLowerCase() === 'transfers') ? 'none' : '';
+    destContainer.style.display = input.defaultValue.toLowerCase() === 'transfers' ? 'none' : '';
 }
 
 function skipReviewGroup(gi) {
@@ -1532,8 +1625,8 @@ function updateSubmitBar() {
     var categorized = 0;
     groups.forEach(function (el) {
         var gi = el.id.replace('review-group-', '');
-        var sel = document.getElementById('review-cat-' + gi);
-        if (sel && sel.value) categorized++;
+        var input = document.getElementById('review-cat-' + gi);
+        if (input && input.dataset.categoryId) categorized++;
     });
     var btn = document.getElementById('btn-submit-all');
     if (!btn) return;
@@ -1545,15 +1638,15 @@ function updateSubmitBar() {
 async function submitAllReview() {
     var toSubmit = Array.from(document.querySelectorAll('#review-body .review-group')).filter(function (el) {
         var gi = el.id.replace('review-group-', '');
-        var sel = document.getElementById('review-cat-' + gi);
-        return sel && sel.value;
+        var input = document.getElementById('review-cat-' + gi);
+        return input && input.dataset.categoryId;
     });
     if (!toSubmit.length) return;
 
     // Capture data and remove submitted groups from the queue before touching the DOM
     var submissions = toSubmit.map(function (el) {
         var gi = el.id.replace('review-group-', '');
-        var sel = document.getElementById('review-cat-' + gi);
+        var input = document.getElementById('review-cat-' + gi);
         var ids = JSON.parse(el.getAttribute('data-ids'));
         // Remove the group from allReviewGroups by matching transaction IDs.
         // (Object identity matching via reviewGroupMap breaks after a silent
@@ -1566,7 +1659,7 @@ async function submitAllReview() {
             }
         }
         var remember = document.getElementById('review-remember-' + gi);
-        var sub = {ids: ids, categoryId: sel.value, rememberCategory: !!(remember && remember.checked)};
+        var sub = {ids: ids, categoryId: input.dataset.categoryId, rememberCategory: !!(remember && remember.checked)};
         var group = reviewGroupMap[gi];
         // Capture destination info from the single searchable field.
         var destInput = document.getElementById('review-dest-' + gi);
