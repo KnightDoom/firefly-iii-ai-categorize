@@ -753,6 +753,8 @@ func toTransaction(item transactionData) Transaction {
 			DestinationName: s.DestinationName,
 			DestinationID:   s.DestinationID,
 			Amount:          s.Amount,
+			CurrencyCode:    s.CurrencyCode,
+			BudgetName:      s.BudgetName,
 			CategoryID:      s.CategoryID,
 			CategoryName:    s.CategoryName,
 			Notes:           s.Notes,
@@ -886,6 +888,8 @@ type splitData struct {
 	DestinationName      string   `json:"destination_name"`
 	DestinationID        string   `json:"destination_id"`
 	Amount               string   `json:"amount"`
+	CurrencyCode         string   `json:"currency_code"`
+	BudgetName           string   `json:"budget_name"`
 	CategoryID           string   `json:"category_id"`
 	CategoryName         string   `json:"category_name"`
 	Tags                 []string `json:"tags"`

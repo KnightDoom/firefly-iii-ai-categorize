@@ -77,6 +77,7 @@ func (h *Handler) Router() http.Handler {
 	// Job endpoints
 	r.Get("/jobs", h.listJobs)
 	r.Get("/jobs/{id}", h.getJob)
+	r.Post("/jobs/clear", h.clearJobs)
 	r.Post("/jobs/retry-failed", h.retryFailedJobs)
 
 	// API endpoints for the UI
@@ -87,7 +88,10 @@ func (h *Handler) Router() http.Handler {
 	r.Get("/api/categories", h.getCategories)
 	r.Get("/api/accounts", h.getAccounts)
 	r.Get("/api/transactions", h.getTransactions)
+	r.Get("/api/transactions/{id}", h.getTransactionDetails)
 	r.Get("/api/review", h.getReview)
+	r.Get("/api/learned", h.getLearnedCategories)
+	r.Put("/api/learned", h.updateLearnedCategory)
 	r.Put("/api/transactions/{id}/categorize", h.categorizeTransaction)
 	r.Get("/api/transfers/suggest", h.suggestTransferDestination)
 	r.Post("/api/transactions/{id}/convert-to-transfer", h.convertToTransfer)
@@ -654,12 +658,120 @@ func (h *Handler) getAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, accts)
 }
 
+// --- Learned categories ---
+
+func (h *Handler) getLearnedCategories(w http.ResponseWriter, _ *http.Request) {
+	fc := h.getFC()
+	if fc == nil {
+		http.Error(w, "Firefly not configured", http.StatusServiceUnavailable)
+		return
+	}
+	rules := h.store.CategoryOverrides(fc.Instance())
+	if rules == nil {
+		rules = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, rules)
+}
+
+func (h *Handler) updateLearnedCategory(w http.ResponseWriter, r *http.Request) {
+	fc := h.getFC()
+	if fc == nil {
+		http.Error(w, "Firefly not configured", http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		Description string `json:"description"`
+		CategoryID  string `json:"category_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	description := classifier.DescriptionKey(req.Description)
+	if description == "" || req.CategoryID == "" || req.CategoryID == "0" {
+		http.Error(w, "A description and category are required.", http.StatusBadRequest)
+		return
+	}
+	instance := fc.Instance()
+	if h.store.CategoryOverride(instance, description) == "" {
+		http.Error(w, "Learned category not found.", http.StatusNotFound)
+		return
+	}
+	categories, err := fc.GetCategories(r.Context())
+	if err != nil {
+		http.Error(w, fmt.Sprintf("failed to fetch categories: %v", err), http.StatusBadGateway)
+		return
+	}
+	for _, category := range categories {
+		if category.ID == req.CategoryID {
+			if err := h.store.SaveCategoryOverride(instance, description, category.ID); err != nil {
+				http.Error(w, fmt.Sprintf("failed to save learned category: %v", err), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	http.Error(w, "Choose an existing Firefly category.", http.StatusBadRequest)
+}
+
 // --- Review ---
 
 type reviewTxn struct {
-	ID     string `json:"id"`
-	Date   string `json:"date"`
-	Amount string `json:"amount"`
+	ID           string `json:"id"`
+	Date         string `json:"date"`
+	Amount       string `json:"amount"`
+	CurrencyCode string `json:"currency_code,omitempty"`
+	SourceName   string `json:"source_name,omitempty"`
+}
+
+type transactionSplitDetails struct {
+	JournalID       string   `json:"journal_id"`
+	Type            string   `json:"type"`
+	Date            string   `json:"date"`
+	Description     string   `json:"description"`
+	SourceName      string   `json:"source_name"`
+	DestinationName string   `json:"destination_name"`
+	Amount          string   `json:"amount"`
+	CurrencyCode    string   `json:"currency_code"`
+	CategoryName    string   `json:"category_name"`
+	BudgetName      string   `json:"budget_name"`
+	Tags            []string `json:"tags"`
+	Notes           string   `json:"notes"`
+}
+
+func (h *Handler) getTransactionDetails(w http.ResponseWriter, r *http.Request) {
+	fc := h.getFC()
+	if fc == nil {
+		http.Error(w, "Firefly not configured", http.StatusServiceUnavailable)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+		http.Error(w, "Invalid transaction ID.", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	txn, err := fc.GetTransaction(ctx, id)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("failed to fetch transaction: %v", err), http.StatusBadGateway)
+		return
+	}
+	splits := make([]transactionSplitDetails, 0, len(txn.Splits))
+	for _, s := range txn.Splits {
+		splits = append(splits, transactionSplitDetails{
+			JournalID: s.JournalID, Type: s.Type, Date: s.Date, Description: s.Description,
+			SourceName: s.SourceName, DestinationName: s.DestinationName,
+			Amount: s.Amount, CurrencyCode: s.CurrencyCode, CategoryName: s.CategoryName,
+			BudgetName: s.BudgetName, Tags: s.Tags, Notes: s.Notes,
+		})
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID         string                    `json:"id"`
+		GroupTitle string                    `json:"group_title"`
+		Splits     []transactionSplitDetails `json:"splits"`
+	}{ID: txn.ID, GroupTitle: txn.GroupTitle, Splits: splits})
 }
 
 type reviewGroup struct {
@@ -727,9 +839,11 @@ func buildReviewGroups(outcome string, txns []firefly.Transaction) []*reviewGrou
 			order = append(order, key)
 		}
 		groups[key].Transactions = append(groups[key].Transactions, reviewTxn{
-			ID:     txn.ID,
-			Date:   s.Date,
-			Amount: s.Amount,
+			ID:           txn.ID,
+			Date:         s.Date,
+			Amount:       s.Amount,
+			CurrencyCode: s.CurrencyCode,
+			SourceName:   s.SourceName,
 		})
 	}
 
@@ -1174,6 +1288,10 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, j)
+}
+
+func (h *Handler) clearJobs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string][]string{"job_ids": h.registry.ClearCompleted()})
 }
 
 // --- SSE ---

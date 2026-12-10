@@ -37,4 +37,5 @@ type Job struct {
 	Error string `json:"error,omitempty"`
 
 	retried bool // this transaction has already started a new attempt after a failure
+	cleared bool // excluded from the Jobs feed
 }

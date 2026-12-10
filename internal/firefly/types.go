@@ -24,6 +24,8 @@ type Split struct {
 	DestinationName string
 	DestinationID   string // expense/revenue account ID (may be empty)
 	Amount          string // Firefly returns amounts as decimal strings
+	CurrencyCode    string
+	BudgetName      string
 	CategoryID      string
 	CategoryName    string
 	Tags            []string

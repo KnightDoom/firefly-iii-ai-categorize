@@ -8,6 +8,8 @@ $(document).on('expanded.pushMenu', function () {
 
 // ─── State ─────────────────────────────────────────────────────────────────
 var jobs = {};
+var clearedJobIDs = new Set();
+var clearingJobs = false;
 var txnPage = 1, txnTotalPages = 1, txnTotal = 0;
 var selectedTxns = new Set();
 var cachedCategories = null; // {html, data} — rendered cache for instant display
@@ -21,6 +23,7 @@ var TAB_META = {
     transactions: {title: 'Transactions', sub: 'Select and re-categorize transactions'},
     review: {title: 'Review', sub: 'Review categories, destinations, and conversions'},
     categories: {title: 'Categories', sub: 'Categories available to the AI'},
+    learned: {title: 'Learned Categories', sub: 'Manage remembered categories'},
     accounts: {title: 'Accounts', sub: 'Expense accounts for destination matching'},
     help: {title: 'Help', sub: 'Documentation and setup guide'},
     settings: {title: 'Settings', sub: 'Configure AI provider and connection'},
@@ -36,6 +39,7 @@ function switchTab(name) {
     document.getElementById('breadcrumb-leaf').textContent = m.title;
     if (name === 'settings') loadSettings();
     if (name === 'transactions') populateTxnCatFilter();
+    if (name === 'learned') loadLearnedCategories();
     if (name === 'categories') {
         if (cachedCategories) { renderCachedCategories(); }
         loadCategories();
@@ -84,10 +88,15 @@ function connectSSE() {
         var data = JSON.parse(e.data);
         if (data.type === 'snapshot') {
             jobs = {};
-            (data.jobs || []).forEach(function (j) {jobs[j.id] = j;});
+            (data.jobs || []).forEach(function (j) {
+                if (!clearedJobIDs.has(j.id)) jobs[j.id] = j;
+            });
             renderJobTable();
+        } else if (data.type === 'cleared') {
+            removeClearedJobs(data.job_ids);
         } else if (data.type === 'created' || data.type === 'updated') {
             var j = data.job;
+            if (clearedJobIDs.has(j.id)) return;
             var previous = jobs[j.id];
             if (previous && (data.type === 'created' || Date.parse(previous.updated_at) > Date.parse(j.updated_at)
                 || ((previous.status === 'finished' || previous.status === 'failed') && j.status === 'in_progress'))) return;
@@ -299,8 +308,47 @@ function updateStats() {
     $('#stat-assumed').text(vals.filter(function (j) {return j.outcome === 'ASSUMED';}).length);
     $('#stat-review').text(vals.filter(function (j) {return j.outcome === 'NEEDS_REVIEW';}).length);
     $('#stat-failed').text(vals.filter(function (j) {return j.status === 'failed';}).length);
+    $('#clear-jobs-btn').prop('disabled', clearingJobs || !vals.some(function (j) {
+        return j.status === 'finished' || j.status === 'failed';
+    }));
     var running = vals.filter(function (j) {return j.status === 'in_progress';}).length;
     $('#jobs-running-badge').toggle(running > 0).text(running);
+}
+
+function removeClearedJobs(ids) {
+    var changed = false;
+    ids.forEach(function (id) {
+        clearedJobIDs.add(id);
+        if (jobs[id]) {
+            delete jobs[id];
+            changed = true;
+        }
+    });
+    if (changed) renderJobTable();
+}
+
+function clearJobs() {
+    showModal('Clear Jobs', 'Clear finished and failed jobs from the list? Queued and running jobs will stay.', async function () {
+        var status = document.getElementById('clear-jobs-status');
+        clearingJobs = true;
+        updateStats();
+        status.className = 'text-muted';
+        status.textContent = '';
+        try {
+            var res = await fetch('/jobs/clear', {method: 'POST'});
+            if (!res.ok) throw new Error((await res.text()).trim());
+            var result = await res.json();
+            removeClearedJobs(result.job_ids);
+            var count = result.job_ids.length;
+            status.textContent = count ? 'Cleared ' + count + (count === 1 ? ' job.' : ' jobs.') : 'No jobs to clear.';
+        } catch (e) {
+            status.className = 'text-danger';
+            status.textContent = 'Could not clear jobs. ' + e.message;
+        } finally {
+            clearingJobs = false;
+            updateStats();
+        }
+    });
 }
 
 // ─── Retry failed job ──────────────────────────────────────────────────────
@@ -445,7 +493,12 @@ async function loadTransactions(page) {
 }
 
 var visibleTxnRows = [];
-var manualCategoryTxn = null;
+var manualCategorySelection = null;
+var manualCategorySaving = false;
+
+$('#manual-category-modal').on('hide.bs.modal', function (event) {
+    if (manualCategorySaving) event.preventDefault();
+});
 
 function renderTxnTable(rows) {
     visibleTxnRows = rows;
@@ -477,54 +530,111 @@ function renderTxnTable(rows) {
 }
 
 async function openManualCategory(index) {
-    var txn = visibleTxnRows[index];
-    manualCategoryTxn = txn;
+    if (manualCategorySaving) return;
+    var batch = index === undefined;
+    var txn = batch ? null : visibleTxnRows[index];
+    var ids = batch ? Array.from(selectedTxns) : (txn ? [txn.id] : []);
+    if (!ids.length) return;
+    var selection = {ids: ids, transaction: txn};
+    manualCategorySelection = selection;
     var select = $('#manual-category-select');
     select.empty().prop('disabled', true);
-    $('#manual-category-description').text(txn.description || txn.destination_name);
-    $('#manual-category-remember').prop('checked', false).prop('disabled', !(txn.description || '').trim());
+    $('#manual-category-title').text(batch ? 'Set category manually' : 'Edit category');
+    $('#manual-category-description').text(batch
+        ? 'Set the same category on ' + ids.length + (ids.length === 1 ? ' selected transaction.' : ' selected transactions.')
+            + ' This replaces any existing categories.'
+        : txn.description || txn.destination_name);
+    $('#manual-category-remember-option').toggle(!batch);
+    $('#manual-category-remember').prop('checked', false).prop('disabled', batch || !(txn.description || '').trim());
     $('#manual-category-error').text('');
-    $('#manual-category-save').prop('disabled', true);
+    $('#manual-category-progress').text('');
+    $('#manual-category-save').text(batch ? 'Apply category' : 'Save category').prop('disabled', true);
     $('#manual-category-modal').modal('show');
     try {
         var res = await fetch('/api/categories');
         if (!res.ok) throw new Error(await res.text());
         var categories = await res.json();
-        if (manualCategoryTxn !== txn) return;
+        if (manualCategorySelection !== selection) return;
         select.append(new Option('Choose a category', ''));
         categories.forEach(function (category) {
             select.append(new Option(category.name, category.id));
         });
-        select.val(txn.category_id || '').prop('disabled', false);
+        select.val(txn ? txn.category_id || '' : '').prop('disabled', categories.length === 0);
         $('#manual-category-save').prop('disabled', categories.length === 0);
     } catch (error) {
-        if (manualCategoryTxn === txn) $('#manual-category-error').text(error.message);
+        if (manualCategorySelection === selection) $('#manual-category-error').text(error.message);
     }
+}
+
+async function applyManualCategory(id, category, remember) {
+    var res = await fetch('/api/transactions/' + encodeURIComponent(id) + '/categorize', {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({category_id: category, remember_category: remember})
+    });
+    if (!res.ok) throw new Error((await res.text()).trim());
 }
 
 async function saveManualCategory(event) {
     event.preventDefault();
-    var txn = manualCategoryTxn;
-    var category = $('#manual-category-select').val();
-    var remember = $('#manual-category-remember').prop('checked');
-    if (!txn || !category) return;
+    var selection = manualCategorySelection;
+    var select = $('#manual-category-select');
+    var category = select.val();
+    if (manualCategorySaving || !selection || !category) return;
+    var remember = !!selection.transaction && $('#manual-category-remember').prop('checked');
+    var notice;
+    var noticeType = 'success';
+    manualCategorySaving = true;
+    select.prop('disabled', true);
+    $('#manual-category-remember, #manual-category-modal [data-dismiss="modal"]').prop('disabled', true);
     $('#manual-category-save').prop('disabled', true);
     $('#manual-category-error').text('');
     try {
-        var res = await fetch('/api/transactions/' + encodeURIComponent(txn.id) + '/categorize', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({category_id: category, remember_category: remember})
-        });
-        if (!res.ok) throw new Error(await res.text());
-        $('#manual-category-modal').modal('hide');
-        await loadTransactions(txnPage);
-        txnFlash(remember ? 'Category saved for this description.' : 'Category updated.', 'success');
-        fetchReviewBadge();
+        if (selection.transaction) {
+            await applyManualCategory(selection.ids[0], category, remember);
+            notice = remember ? 'Category saved for this description.' : 'Category updated.';
+        } else {
+            var total = selection.ids.length;
+            var remaining = selection.ids.values();
+            var failures = [];
+            var attempted = 0;
+            var progress = $('#manual-category-progress');
+            progress.text('Applying category to ' + total + ' selected…');
+            await Promise.all(Array.from({length: Math.min(total, 4)}, async function () {
+                for (var id of remaining) {
+                    try {
+                        await applyManualCategory(id, category, false);
+                        selectedTxns.delete(id);
+                    } catch (error) {
+                        failures.push({id: id, message: error.message});
+                    }
+                    progress.text('Processed ' + (++attempted) + ' of ' + total + '.');
+                }
+            }));
+            var updated = total - failures.length;
+            if (!updated) throw new Error('No categories were updated. ' + failures[0].message);
+            updateTxnSel();
+            notice = 'Updated ' + updated + ' of ' + total + ' selected transaction' + (total === 1 ? '.' : 's.');
+            if (failures.length) {
+                notice += ' Failed transactions are still selected. ' + esc(failures[0].message);
+                noticeType = 'warning';
+            }
+        }
     } catch (error) {
         $('#manual-category-error').text(error.message);
     } finally {
+        manualCategorySaving = false;
+        $('#manual-category-progress').text('');
+        select.prop('disabled', false);
+        $('#manual-category-remember').prop('disabled', !selection.transaction || !(selection.transaction.description || '').trim());
+        $('#manual-category-modal [data-dismiss="modal"]').prop('disabled', false);
         $('#manual-category-save').prop('disabled', false);
+    }
+    if (notice) {
+        $('#manual-category-modal').modal('hide');
+        await loadTransactions(txnPage);
+        txnFlash(notice, noticeType);
+        fetchReviewBadge();
     }
 }
 
@@ -647,17 +757,21 @@ async function recategorizeSelected(mode) {
         'Run AI to ' + modeDesc + ' on ' + ids.length + ' selected transaction(s)? Existing data will be replaced.',
         async function () {
             txnFlash('<i class="fa fa-spinner fa-spin"></i> Submitting ' + ids.length + ' job(s)&hellip;', 'info');
-            var res = await fetch('/batch/run', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({filter: {transaction_ids: ids}, force: true, mode: mode})
-            });
-            if (!res.ok) {txnFlash('<i class="fa fa-times"></i> Error: ' + esc(await res.text()), 'danger'); return;}
-            var d = await res.json();
-            var queued = d.enqueued + ' job(s) queued.';
-            if (d.already_queued) queued += ' ' + d.already_queued + ' transaction(s) already submitted.';
-            txnFlash('<i class="fa fa-check"></i> ' + queued + ' Switch to Jobs to monitor progress.', 'success');
-            selectedTxns.clear(); updateTxnSel();
+            try {
+                var res = await fetch('/batch/run', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({filter: {transaction_ids: ids}, force: true, mode: mode})
+                });
+                if (!res.ok) throw new Error((await res.text()).trim());
+                var d = await res.json();
+                var queued = d.enqueued + ' job(s) queued.';
+                if (d.already_queued) queued += ' ' + d.already_queued + ' transaction(s) already submitted.';
+                txnFlash('<i class="fa fa-check"></i> ' + queued + ' Switch to Jobs to monitor progress.', 'success');
+                clearSelection();
+            } catch (error) {
+                txnFlash('<i class="fa fa-times"></i> Could not submit to AI. ' + esc(error.message), 'danger');
+            }
         });
 }
 
@@ -935,6 +1049,64 @@ function renderTransferSection(groups) {
         + '</div>';
 }
 
+function renderReviewTxnRow(t, extraCell) {
+    var date = t.date ? t.date.substring(0, 10) : '—';
+    var amount = [t.amount, t.currency_code].filter(Boolean).join(' ') || '—';
+    return '<tr>'
+        + '<td style="white-space:nowrap"><button type="button" class="btn btn-link btn-xs"'
+        + ' data-transaction-id="' + esc(t.id) + '" onclick="openReviewTransaction(this.dataset.transactionId)"'
+        + ' title="View transaction details"><i class="fa fa-search" aria-hidden="true"></i> '
+        + '<span class="sr-only">View transaction details for </span>' + esc(date) + '</button></td>'
+        + '<td style="overflow-wrap:anywhere"><span class="text-muted">From</span> ' + esc(t.source_name || '—') + '</td>'
+        + '<td class="text-right" style="white-space:nowrap">' + esc(amount) + '</td>'
+        + (extraCell || '') + '</tr>';
+}
+
+var reviewDetailsRequest = 0;
+
+async function openReviewTransaction(id) {
+    var request = ++reviewDetailsRequest;
+    var body = document.getElementById('review-transaction-body');
+    var link = document.getElementById('review-transaction-link');
+    link.style.display = 'none';
+    var base = savedConfig.firefly_url;
+    if (/^https?:\/\//i.test(base || '')) {
+        try {
+            var url = new URL(base);
+            url.username = url.password = url.search = url.hash = '';
+            url.pathname = url.pathname.replace(/\/+$/, '') + '/transactions/show/' + encodeURIComponent(id);
+            link.href = url.href;
+            link.style.display = '';
+        } catch (_) { /* The configured URL may be invalid. */ }
+    }
+    body.textContent = 'Loading transaction…';
+    $('#review-transaction-modal').modal('show');
+    try {
+        var res = await fetch('/api/transactions/' + encodeURIComponent(id));
+        if (!res.ok) throw new Error((await res.text()).trim());
+        var txn = await res.json();
+        if (request !== reviewDetailsRequest) return;
+        body.innerHTML = (txn.group_title ? '<p><strong>' + esc(txn.group_title) + '</strong></p>' : '')
+            + (txn.splits.map(function (split, index) {
+                var fields = [
+                    ['Description', split.description], ['From', split.source_name], ['To', split.destination_name],
+                    ['Amount', [split.amount, split.currency_code].filter(Boolean).join(' ')],
+                    ['Date', split.date], ['Type', split.type], ['Category', split.category_name],
+                    ['Budget', split.budget_name], ['Tags', (split.tags || []).join(', ')],
+                    ['Notes', split.notes], ['Journal ID', split.journal_id]
+                ];
+                return (txn.splits.length > 1 ? '<h5>Split ' + (index + 1) + '</h5>' : '')
+                    + '<dl class="dl-horizontal">' + fields.filter(function (field) {return field[1];})
+                        .map(function (field) {
+                            return '<dt>' + field[0] + '</dt><dd style="white-space:pre-wrap;overflow-wrap:anywhere">'
+                                + esc(field[1]) + '</dd>';
+                        }).join('') + '</dl>';
+            }).join('') || '<p class="text-muted">No transaction details were returned.</p>');
+    } catch (e) {
+        if (request === reviewDetailsRequest) body.textContent = 'Could not load transaction. ' + e.message;
+    }
+}
+
 function renderDestReviewGroup(g) {
     var gi = reviewGroupCounter++;
     reviewGroupMap[gi] = g;
@@ -942,14 +1114,7 @@ function renderDestReviewGroup(g) {
     var count = (g.transactions || []).length;
     var idsJson = JSON.stringify((g.transactions || []).map(function (t) { return t.id; }));
 
-    var txnRows = (g.transactions || []).map(function (t) {
-        var date = t.date ? t.date.substring(0, 10) : '—';
-        var amount = isNaN(parseFloat(t.amount)) ? '—' : parseFloat(t.amount).toFixed(2);
-        return '<tr>'
-            + '<td style="white-space:nowrap;font-size:12px;padding:3px 6px">' + esc(date) + '</td>'
-            + '<td class="text-right" style="font-size:12px;padding:3px 6px">' + amount + '</td>'
-            + '</tr>';
-    }).join('');
+    var txnRows = (g.transactions || []).map(function (t) {return renderReviewTxnRow(t);}).join('');
 
     var sub = resolved.sub
         ? ' <small style="font-weight:normal;color:#999">' + esc(resolved.sub) + '</small>' : '';
@@ -1025,32 +1190,17 @@ function renderTransferGroup(g) {
     var resolved = resolveGroupLabel(g);
     var count = (g.transactions || []).length;
     var idsJson = JSON.stringify((g.transactions || []).map(function (t) { return t.id; }));
-    var sourceName = g.source_name || '';
-
-    var txnRows = (g.transactions || []).map(function (t, idx) {
-        var date = t.date ? t.date.substring(0, 10) : '—';
-        var amount = isNaN(parseFloat(t.amount)) ? '—' : parseFloat(t.amount).toFixed(2);
-        return '<tr>'
-            + '<td style="white-space:nowrap;font-size:12px;padding:3px 6px">' + esc(date) + '</td>'
-            + '<td class="text-right" style="font-size:12px;padding:3px 6px">' + amount + '</td>'
-            + '</tr>';
-    }).join('');
+    var txnRows = (g.transactions || []).map(function (t) {return renderReviewTxnRow(t);}).join('');
 
     // Individual transaction rows for expanded view.
     var indivRows = (g.transactions || []).map(function (t, idx) {
-        var date = t.date ? t.date.substring(0, 10) : '—';
-        var amount = isNaN(parseFloat(t.amount)) ? '—' : parseFloat(t.amount).toFixed(2);
-        return '<tr>'
-            + '<td style="white-space:nowrap;font-size:12px;padding:3px 6px">' + esc(date) + '</td>'
-            + '<td class="text-right" style="font-size:12px;padding:3px 6px">' + amount + '</td>'
-            + '<td style="padding:3px 6px;width:100%">'
+        return renderReviewTxnRow(t, '<td style="padding:3px 6px">'
             + '<label class="sr-only" for="transfer-dest-' + gi + '-' + idx + '">Destination account for transaction ' + (idx + 1) + '</label>'
             + '<select class="form-control input-sm" id="transfer-dest-' + gi + '-' + idx + '"'
             + ' data-txn-id="' + esc(t.id) + '" onchange="updateTransferButtons()">'
             + '<option value="">— select —</option>'
             + '</select>'
-            + '</td>'
-            + '</tr>';
+            + '</td>');
     }).join('');
 
     var sub = resolved.sub
@@ -1070,8 +1220,6 @@ function renderTransferGroup(g) {
         + '</button>'
         + '</div>'
         + '<div class="box-body review-group-body">'
-        + (sourceName ? '<p style="font-size:12px;margin:0 0 6px;color:#848484">'
-            + '<i class="fa fa-arrow-right"></i> From: <strong>' + esc(sourceName) + '</strong></p>' : '')
         // Collapsed view: summary table + single destination input.
         + '<div id="transfer-collapsed-' + gi + '">'
         + '<table class="table table-condensed" style="margin-bottom:6px">'
@@ -1283,14 +1431,7 @@ function renderReviewGroup(g, isAssumed) {
     var count = (g.transactions || []).length;
     var idsJson = JSON.stringify((g.transactions || []).map(function (t) { return t.id; }));
 
-    var txnRows = (g.transactions || []).map(function (t) {
-        var date = t.date ? t.date.substring(0, 10) : '—';
-        var amount = isNaN(parseFloat(t.amount)) ? '—' : parseFloat(t.amount).toFixed(2);
-        return '<tr>'
-            + '<td style="white-space:nowrap;font-size:12px;padding:3px 6px">' + esc(date) + '</td>'
-            + '<td class="text-right" style="font-size:12px;padding:3px 6px">' + amount + '</td>'
-            + '</tr>';
-    }).join('');
+    var txnRows = (g.transactions || []).map(function (t) {return renderReviewTxnRow(t);}).join('');
 
     var countBadgeCls = isAssumed ? 'label-warning' : 'label-danger';
     var sub = resolved.sub
@@ -1776,6 +1917,91 @@ async function loadCategories() {
     } catch (e) {
         catBody.innerHTML = '<div class="alert alert-danger"><i class="fa fa-times-circle"></i> ' + esc(e.message) + '</div>';
         cachedCategories = null;
+    }
+}
+
+// ─── Learned categories ────────────────────────────────────────────────────
+var learnedLoad = 0;
+
+async function loadLearnedCategories() {
+    var request = ++learnedLoad;
+    var body = document.getElementById('learned-body');
+    body.textContent = 'Loading learned categories…';
+    try {
+        var res = await fetch('/api/learned');
+        if (!res.ok) throw new Error((await res.text()).trim());
+        var rules = await res.json();
+        if (request !== learnedLoad) return;
+        var descriptions = Object.keys(rules).sort(function (a, b) {return a.localeCompare(b);});
+        if (!descriptions.length) {
+            body.innerHTML = '<p class="text-muted">No learned categories yet.</p>';
+            return;
+        }
+
+        var categories = [];
+        var warning = '';
+        try {
+            var categoryRes = await fetch('/api/categories');
+            if (!categoryRes.ok) throw new Error();
+            categories = await categoryRes.json();
+        } catch (_) {
+            warning = '<p class="text-warning">Could not load Firefly categories. <button type="button"'
+                + ' class="btn btn-link btn-xs" onclick="loadLearnedCategories()">Retry</button></p>';
+        }
+        if (request !== learnedLoad) return;
+        body.innerHTML = warning + '<div class="table-responsive"><table class="table table-condensed">'
+            + '<thead><tr><th scope="col">Transaction description</th><th scope="col">Remembered category</th></tr></thead><tbody>'
+            + descriptions.map(function (description) {
+                var categoryID = rules[description];
+                var available = categories.some(function (c) {return c.id === categoryID;});
+                var options = available ? '' : '<option value="" selected disabled>Unavailable category ('
+                    + esc(categoryID) + ')</option>';
+                options += categories.map(function (c) {
+                    return '<option value="' + esc(c.id) + '"' + (c.id === categoryID ? ' selected' : '') + '>'
+                        + esc(c.name) + '</option>';
+                }).join('');
+                return '<tr><td style="overflow-wrap:anywhere">' + esc(description) + '</td>'
+                    + '<td><form class="form-inline" data-description="' + esc(description) + '" data-saved-category="'
+                    + esc(categoryID) + '" onsubmit="saveLearnedCategory(event, this)">'
+                    + '<select name="category" class="form-control input-sm" aria-label="Category for ' + esc(description)
+                    + '" onchange="this.form.elements.save.disabled = this.value === this.form.dataset.savedCategory"'
+                    + (categories.length ? '' : ' disabled') + '>' + options + '</select> '
+                    + '<button name="save" type="submit" class="btn btn-primary btn-sm" disabled>Save</button>'
+                    + ' <span class="text-muted" role="status"></span></form></td></tr>';
+            }).join('') + '</tbody></table></div>';
+    } catch (e) {
+        if (request === learnedLoad) {
+            body.innerHTML = '<p class="text-danger">' + esc(e.message) + ' <button type="button"'
+                + ' class="btn btn-link btn-xs" onclick="loadLearnedCategories()">Retry</button></p>';
+        }
+    }
+}
+
+async function saveLearnedCategory(event, form) {
+    event.preventDefault();
+    var select = form.elements.category;
+    var button = form.elements.save;
+    if (button.disabled || !select.value || select.value === form.dataset.savedCategory) return;
+    var categoryID = select.value;
+    var status = form.querySelector('[role="status"]');
+    select.disabled = button.disabled = true;
+    status.className = 'text-muted';
+    status.textContent = 'Saving…';
+    try {
+        var res = await fetch('/api/learned', {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({description: form.dataset.description, category_id: categoryID})
+        });
+        if (!res.ok) throw new Error((await res.text()).trim());
+        form.dataset.savedCategory = categoryID;
+        status.textContent = 'Saved.';
+    } catch (e) {
+        status.className = 'text-danger';
+        status.textContent = 'Could not save. ' + e.message;
+    } finally {
+        select.disabled = false;
+        button.disabled = select.value === form.dataset.savedCategory;
     }
 }
 

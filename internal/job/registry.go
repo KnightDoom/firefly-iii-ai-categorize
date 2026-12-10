@@ -7,10 +7,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// Event is emitted on every job state change and consumed by SSE subscribers.
+// Event reports changes to the Jobs feed to SSE subscribers.
 type Event struct {
-	Type string `json:"type"` // "created" | "updated"
-	Job  *Job   `json:"job"`
+	Type   string   `json:"type"` // "created" | "updated" | "cleared"
+	Job    *Job     `json:"job,omitempty"`
+	JobIDs []string `json:"job_ids,omitempty"`
 }
 
 // Registry is a thread-safe in-memory store for Jobs with pub/sub support.
@@ -154,9 +155,31 @@ func (r *Registry) List() []*Job {
 	defer r.mu.RUnlock()
 	jobs := make([]*Job, 0, len(r.jobs))
 	for _, j := range r.jobs {
-		jobs = append(jobs, &j)
+		if !j.cleared {
+			jobs = append(jobs, &j)
+		}
 	}
 	return jobs
+}
+
+// ClearCompleted removes finished and failed jobs from the feed. Their
+// records still support retry eligibility, webhook deduplication and batch lookups.
+func (r *Registry) ClearCompleted() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]string, 0)
+	for id, j := range r.jobs {
+		if j.cleared || (j.Status != StatusFinished && j.Status != StatusFailed) {
+			continue
+		}
+		j.cleared = true
+		r.jobs[id] = j
+		ids = append(ids, id)
+	}
+	if len(ids) > 0 {
+		r.publish(Event{Type: "cleared", JobIDs: ids})
+	}
+	return ids
 }
 
 func (r *Registry) ListByBatch(batchID string) []*Job {
@@ -203,7 +226,9 @@ func (r *Registry) update(id string, fn func(*Job)) {
 	fn(&j)
 	j.UpdatedAt = time.Now()
 	r.jobs[id] = j
-	r.publish(Event{Type: "updated", Job: &j})
+	if !j.cleared {
+		r.publish(Event{Type: "updated", Job: &j})
+	}
 }
 
 func (r *Registry) publish(e Event) {

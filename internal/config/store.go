@@ -72,6 +72,12 @@ func (s *Store) CategoryOverride(instance, description string) string {
 	return s.data.CategoryOverrides[instance][description]
 }
 
+func (s *Store) CategoryOverrides(instance string) map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.data.CategoryOverrides[instance])
+}
+
 func (s *Store) SaveCategoryOverride(instance, description, categoryID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
