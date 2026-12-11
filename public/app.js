@@ -537,8 +537,8 @@ async function openManualCategory(index) {
     if (!ids.length) return;
     var selection = {ids: ids, transaction: txn};
     manualCategorySelection = selection;
-    var select = $('#manual-category-select');
-    select.empty().prop('disabled', true);
+    var picker = document.getElementById('manual-category-picker');
+    picker.innerHTML = renderCategoryPicker('manual-category-select', null, true);
     $('#manual-category-title').text(batch ? 'Set category manually' : 'Edit category');
     $('#manual-category-description').text(batch
         ? 'Set the same category on ' + ids.length + (ids.length === 1 ? ' selected transaction.' : ' selected transactions.')
@@ -555,12 +555,12 @@ async function openManualCategory(index) {
         if (!res.ok) throw new Error(await res.text());
         var categories = await res.json();
         if (manualCategorySelection !== selection) return;
-        select.append(new Option('Choose a category', ''));
-        categories.forEach(function (category) {
-            select.append(new Option(category.name, category.id));
+        var current = txn && categories.find(function (category) {return category.id === txn.category_id;});
+        picker.innerHTML = renderCategoryPicker('manual-category-select', current, !categories.length);
+        bindCategoryPickers(picker, categories, function (input) {
+            $('#manual-category-save').prop('disabled', !input.dataset.categoryId);
         });
-        select.val(txn ? txn.category_id || '' : '').prop('disabled', categories.length === 0);
-        $('#manual-category-save').prop('disabled', categories.length === 0);
+        $('#manual-category-save').prop('disabled', !current);
     } catch (error) {
         if (manualCategorySelection === selection) $('#manual-category-error').text(error.message);
     }
@@ -578,9 +578,10 @@ async function applyManualCategory(id, category, remember) {
 async function saveManualCategory(event) {
     event.preventDefault();
     var selection = manualCategorySelection;
+    if (manualCategorySaving || !selection) return;
     var select = $('#manual-category-select');
-    var category = select.val();
-    if (manualCategorySaving || !selection || !category) return;
+    var category = select[0].dataset.categoryId;
+    if (!category) return;
     var remember = !!selection.transaction && $('#manual-category-remember').prop('checked');
     var notice;
     var noticeType = 'success';
@@ -885,6 +886,10 @@ function renderCurrentBatch() {
     // Main Review section
     if (batch.length) {
         body.innerHTML = renderReviewGroups(batch);
+        bindCategoryPickers(body, reviewCategories, function (input) {
+            onReviewCatChange(input);
+            updateSubmitBar();
+        });
         actionBar.style.display = '';
         updateSubmitBar();
     } else {
@@ -1519,21 +1524,35 @@ function renderReviewCategory(gi, categoryID) {
     var id = 'review-cat-' + gi;
     return '<label for="' + id + '" style="font-size:12px;font-weight:600;display:block;margin-bottom:3px">'
         + '<i class="fa fa-bookmark-o"></i> Category</label>'
-        + '<div class="review-category-picker">'
+        + renderCategoryPicker(id, category);
+}
+
+var categoryPickers = new WeakMap();
+
+function bindCategoryPickers(container, categories, onPick) {
+    container.querySelectorAll('.category-picker input').forEach(function (input) {
+        categoryPickers.set(input, {categories: categories, onPick: onPick});
+    });
+}
+
+function renderCategoryPicker(id, category, disabled, label) {
+    return '<div class="category-picker">'
         + '<input type="text" class="form-control input-sm" id="' + id + '"'
         + ' value="' + esc(category ? category.name : '') + '"'
         + ' data-category-id="' + esc(category ? category.id : '') + '" placeholder="Search categories…"'
+        + (disabled ? ' disabled' : '')
+        + (label ? ' aria-label="' + esc(label) + '"' : '')
         + ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + id + '-list"'
         + ' autocomplete="off" spellcheck="false"'
-        + ' onfocus="this.select();showReviewCategoryMatches(this, \'\')"'
-        + ' oninput="showReviewCategoryMatches(this, this.value)"'
-        + ' onblur="finishReviewCategory(this)" onkeydown="onReviewCategoryKey(event, this)">'
+        + ' onfocus="this.select();showCategoryMatches(this, \'\')"'
+        + ' oninput="showCategoryMatches(this, this.value)"'
+        + ' onblur="finishCategoryPick(this)" onkeydown="onCategoryPickerKey(event, this)">'
         + '<div class="dropdown-menu" id="' + id + '-list" role="listbox" aria-label="Categories"'
         + ' onmousedown="if (event.target.closest(\'[role=option]\')) event.preventDefault()"'
-        + ' onclick="onReviewCategoryClick(event, this)"></div></div>';
+        + ' onclick="onCategoryPickerClick(event, this)"></div></div>';
 }
 
-function reviewCategoryScore(name, query) {
+function categoryMatchScore(name, query) {
     if (name === query) return 0;
     if (name.startsWith(query)) return 1;
     if (name.includes(query)) return 2;
@@ -1562,10 +1581,10 @@ function isOneCategoryEdit(word, query) {
             && word.slice(index + 2) === query.slice(index + 2));
 }
 
-function showReviewCategoryMatches(input, value) {
+function showCategoryMatches(input, value) {
     var query = value.trim().toLowerCase();
-    var matches = reviewCategories.map(function (category, index) {
-        return {category: category, index: index, score: reviewCategoryScore(category.name.toLowerCase(), query)};
+    var matches = categoryPickers.get(input).categories.map(function (category, index) {
+        return {category: category, index: index, score: categoryMatchScore(category.name.toLowerCase(), query)};
     }).filter(function (match) {
         return match.score >= 0;
     }).sort(function (a, b) {
@@ -1581,32 +1600,32 @@ function showReviewCategoryMatches(input, value) {
     list.scrollTop = 0;
 }
 
-function finishReviewCategory(input, category, cancel) {
+function finishCategoryPick(input, category, cancel) {
+    var picker = categoryPickers.get(input);
     if (!category && !cancel && input.value !== input.defaultValue) {
         var typed = input.value.trim().toLowerCase();
-        category = reviewCategories.find(function (c) { return c.name.trim().toLowerCase() === typed; });
+        category = picker.categories.find(function (c) { return c.name.trim().toLowerCase() === typed; });
     }
     if (category) {
         input.dataset.categoryId = category.id;
         input.defaultValue = category.name;
-        onReviewCatChange(input);
-        updateSubmitBar();
     }
     input.value = input.defaultValue;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
     input.nextElementSibling.innerHTML = '';
+    if (category) picker.onPick(input);
 }
 
-function onReviewCategoryClick(event, list) {
+function onCategoryPickerClick(event, list) {
     var option = event.target.closest('[role=option]');
     if (!option) return;
     var input = list.previousElementSibling;
-    finishReviewCategory(input, reviewCategories[option.dataset.index]);
+    finishCategoryPick(input, categoryPickers.get(input).categories[option.dataset.index]);
     input.select();
 }
 
-function onReviewCategoryKey(event, input) {
+function onCategoryPickerKey(event, input) {
     if (event.isComposing) return;
     var key = event.key;
     var active = document.getElementById(input.getAttribute('aria-activedescendant'));
@@ -1617,12 +1636,12 @@ function onReviewCategoryKey(event, input) {
         if (!first || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
             || input.selectionStart !== input.value.length || input.selectionEnd !== input.value.length) return;
         event.preventDefault();
-        finishReviewCategory(input, reviewCategories[first.dataset.index]);
+        finishCategoryPick(input, categoryPickers.get(input).categories[first.dataset.index]);
         input.setSelectionRange(input.value.length, input.value.length);
     } else if (key === 'ArrowDown' || key === 'ArrowUp') {
         event.preventDefault();
         if (input.getAttribute('aria-expanded') === 'false') {
-            showReviewCategoryMatches(input, input.value === input.defaultValue ? '' : input.value);
+            showCategoryMatches(input, input.value === input.defaultValue ? '' : input.value);
         }
         var next = key === 'ArrowDown'
             ? (active ? active.nextElementSibling : list.firstElementChild)
@@ -1635,7 +1654,7 @@ function onReviewCategoryKey(event, input) {
     } else if (key === 'Enter' || key === 'Escape') {
         event.preventDefault();
         var option = key === 'Enter' ? (active || list.firstElementChild) : null;
-        finishReviewCategory(input, option && reviewCategories[option.dataset.index], key === 'Escape');
+        finishCategoryPick(input, option && categoryPickers.get(input).categories[option.dataset.index], key === 'Escape');
         input.select();
     }
 }
@@ -1922,6 +1941,26 @@ async function loadCategories() {
 
 // ─── Learned categories ────────────────────────────────────────────────────
 var learnedLoad = 0;
+var learnedSort = 'description';
+
+function sortLearnedCategories(order) {
+    learnedSort = order;
+    var rows = document.getElementById('learned-rows');
+    var sorted = Array.from(rows.rows).sort(function (a, b) {
+        if (order === 'category') {
+            var categoryA = a.dataset.categoryName;
+            var categoryB = b.dataset.categoryName;
+            if (!categoryA && categoryB) return 1;
+            if (categoryA && !categoryB) return -1;
+            var byCategory = categoryA.localeCompare(categoryB);
+            if (byCategory) return byCategory;
+        }
+        return a.dataset.description.localeCompare(b.dataset.description);
+    });
+    sorted.forEach(function (row, index) {
+        if (rows.rows[index] !== row) rows.insertBefore(row, rows.rows[index]);
+    });
+}
 
 async function loadLearnedCategories() {
     var request = ++learnedLoad;
@@ -1932,7 +1971,7 @@ async function loadLearnedCategories() {
         if (!res.ok) throw new Error((await res.text()).trim());
         var rules = await res.json();
         if (request !== learnedLoad) return;
-        var descriptions = Object.keys(rules).sort(function (a, b) {return a.localeCompare(b);});
+        var descriptions = Object.keys(rules);
         if (!descriptions.length) {
             body.innerHTML = '<p class="text-muted">No learned categories yet.</p>';
             return;
@@ -1949,26 +1988,29 @@ async function loadLearnedCategories() {
                 + ' class="btn btn-link btn-xs" onclick="loadLearnedCategories()">Retry</button></p>';
         }
         if (request !== learnedLoad) return;
-        body.innerHTML = warning + '<div class="table-responsive"><table class="table table-condensed">'
-            + '<thead><tr><th scope="col">Transaction description</th><th scope="col">Remembered category</th></tr></thead><tbody>'
-            + descriptions.map(function (description) {
+        var categoriesByID = new Map(categories.map(function (category) {return [category.id, category];}));
+        body.innerHTML = warning + '<div class="form-inline"><label for="learned-sort">Sort by</label> '
+            + '<select id="learned-sort" class="form-control input-sm" onchange="sortLearnedCategories(this.value)">'
+            + '<option value="description">Description</option><option value="category">Learned category</option></select></div>'
+            + '<div class="table-responsive"><table class="table table-condensed"><thead><tr>'
+            + '<th scope="col">Transaction description</th><th scope="col">Remembered category</th></tr></thead><tbody id="learned-rows">'
+            + descriptions.map(function (description, index) {
                 var categoryID = rules[description];
-                var available = categories.some(function (c) {return c.id === categoryID;});
-                var options = available ? '' : '<option value="" selected disabled>Unavailable category ('
-                    + esc(categoryID) + ')</option>';
-                options += categories.map(function (c) {
-                    return '<option value="' + esc(c.id) + '"' + (c.id === categoryID ? ' selected' : '') + '>'
-                        + esc(c.name) + '</option>';
-                }).join('');
-                return '<tr><td style="overflow-wrap:anywhere">' + esc(description) + '</td>'
-                    + '<td><form class="form-inline" data-description="' + esc(description) + '" data-saved-category="'
+                var category = categoriesByID.get(categoryID);
+                var current = category || {id: categoryID, name: 'Unavailable category (' + categoryID + ')'};
+                return '<tr data-description="' + esc(description) + '" data-category-name="' + esc(category ? category.name : '') + '">'
+                    + '<td style="overflow-wrap:anywhere">' + esc(description) + '</td>'
+                    + '<td><form class="learned-category-form" data-saved-category="'
                     + esc(categoryID) + '" onsubmit="saveLearnedCategory(event, this)">'
-                    + '<select name="category" class="form-control input-sm" aria-label="Category for ' + esc(description)
-                    + '" onchange="this.form.elements.save.disabled = this.value === this.form.dataset.savedCategory"'
-                    + (categories.length ? '' : ' disabled') + '>' + options + '</select> '
+                    + renderCategoryPicker('learned-category-' + index, current, !categories.length, 'Category for ' + description)
                     + '<button name="save" type="submit" class="btn btn-primary btn-sm" disabled>Save</button>'
                     + ' <span class="text-muted" role="status"></span></form></td></tr>';
             }).join('') + '</tbody></table></div>';
+        bindCategoryPickers(body, categories, function (input) {
+            input.form.elements.save.disabled = input.dataset.categoryId === input.form.dataset.savedCategory;
+        });
+        document.getElementById('learned-sort').value = learnedSort;
+        sortLearnedCategories(learnedSort);
     } catch (e) {
         if (request === learnedLoad) {
             body.innerHTML = '<p class="text-danger">' + esc(e.message) + ' <button type="button"'
@@ -1979,29 +2021,32 @@ async function loadLearnedCategories() {
 
 async function saveLearnedCategory(event, form) {
     event.preventDefault();
-    var select = form.elements.category;
+    var input = form.querySelector('[role="combobox"]');
     var button = form.elements.save;
-    if (button.disabled || !select.value || select.value === form.dataset.savedCategory) return;
-    var categoryID = select.value;
+    var categoryID = input.dataset.categoryId;
+    if (button.disabled || !categoryID || categoryID === form.dataset.savedCategory) return;
+    var row = form.closest('tr');
     var status = form.querySelector('[role="status"]');
-    select.disabled = button.disabled = true;
+    input.disabled = button.disabled = true;
     status.className = 'text-muted';
     status.textContent = 'Saving…';
     try {
         var res = await fetch('/api/learned', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({description: form.dataset.description, category_id: categoryID})
+            body: JSON.stringify({description: row.dataset.description, category_id: categoryID})
         });
         if (!res.ok) throw new Error((await res.text()).trim());
         form.dataset.savedCategory = categoryID;
+        row.dataset.categoryName = input.defaultValue;
         status.textContent = 'Saved.';
+        if (learnedSort === 'category' && row.isConnected) sortLearnedCategories(learnedSort);
     } catch (e) {
         status.className = 'text-danger';
         status.textContent = 'Could not save. ' + e.message;
     } finally {
-        select.disabled = false;
-        button.disabled = select.value === form.dataset.savedCategory;
+        input.disabled = false;
+        button.disabled = input.dataset.categoryId === form.dataset.savedCategory;
     }
 }
 
