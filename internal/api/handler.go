@@ -31,6 +31,7 @@ type Handler struct {
 	registry    *job.Registry
 	webhookPool *worker.Pool
 	batchPool   *worker.Pool
+	configMu    sync.Mutex // serializes saving and applying Settings
 
 	// Hot-swappable clients, protected by mu.
 	mu        sync.RWMutex
@@ -78,6 +79,7 @@ func (h *Handler) Router() http.Handler {
 	r.Get("/jobs", h.listJobs)
 	r.Get("/jobs/{id}", h.getJob)
 	r.Post("/jobs/clear", h.clearJobs)
+	r.Post("/jobs/cancel-all", h.cancelAllJobs)
 	r.Post("/jobs/retry-failed", h.retryFailedJobs)
 
 	// API endpoints for the UI
@@ -230,6 +232,10 @@ func (h *Handler) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		DestinationName: firstSplit.DestinationName, Description: firstSplit.Description, Amount: parseAmount(firstSplit.Amount),
 	})
 	if !queued {
+		if j.ID == "" {
+			writeJSON(w, http.StatusOK, map[string]bool{"canceled": true})
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]string{"job_id": j.ID})
 		return
 	}
@@ -324,12 +330,18 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 	batchID := uuid.New().String()
 	enqueued := 0
 	alreadyQueued := 0
+	canceled := false
 	pipeOpts.IgnoreCategoryHistory = req.Force
 
 	for _, txn := range unique {
-		if !h.enqueueBatchJob(pipe, txn, pipeOpts, job.Request{
+		j, queued := h.enqueueBatchJob(pipe, txn, pipeOpts, job.Request{
 			Instance: fc.Instance(), BatchID: batchID, SubmittedAt: submittedAt,
-		}) {
+		})
+		if j.ID == "" {
+			canceled = true
+			break
+		}
+		if !queued {
 			alreadyQueued++
 			continue
 		}
@@ -340,10 +352,11 @@ func (h *Handler) batchRun(w http.ResponseWriter, r *http.Request) {
 		"batch_id":       batchID,
 		"enqueued":       enqueued,
 		"already_queued": alreadyQueued,
+		"canceled":       canceled,
 	})
 }
 
-func (h *Handler) enqueueBatchJob(pipe *pipeline.Pipeline, txn firefly.Transaction, opts pipeline.RunOptions, req job.Request) bool {
+func (h *Handler) enqueueBatchJob(pipe *pipeline.Pipeline, txn firefly.Transaction, opts pipeline.RunOptions, req job.Request) (job.Job, bool) {
 	first := txn.Splits[0]
 	req.TransactionID = txn.ID
 	req.DestinationName = first.DestinationName
@@ -358,10 +371,11 @@ func (h *Handler) enqueueBatchJob(pipe *pipeline.Pipeline, txn firefly.Transacti
 			},
 		})
 	}
-	return queued
+	return j, queued
 }
 
 func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
+	submittedAt := time.Now()
 	h.mu.RLock()
 	fc, pipe := h.fc, h.pipe
 	h.mu.RUnlock()
@@ -373,6 +387,7 @@ func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
 	batchID := uuid.New().String()
 	opts := pipeline.RunOptions{ClassifyCategory: true, MatchDestination: pipe.DestinationMatchEnabled(), IgnoreCategoryHistory: true}
 	enqueued, unavailable := 0, 0
+	canceled := false
 	for _, failed := range h.registry.FailedForRetry(fc.Instance()) {
 		if r.Context().Err() != nil {
 			return
@@ -383,9 +398,14 @@ func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
 			unavailable++
 			continue
 		}
-		if h.enqueueBatchJob(pipe, txn, opts, job.Request{
-			Instance: fc.Instance(), BatchID: batchID, RetryOf: failed.ID,
-		}) {
+		j, queued := h.enqueueBatchJob(pipe, txn, opts, job.Request{
+			Instance: fc.Instance(), BatchID: batchID, RetryOf: failed.ID, SubmittedAt: submittedAt,
+		})
+		if j.ID == "" {
+			canceled = true
+			break
+		}
+		if queued {
 			enqueued++
 		}
 	}
@@ -393,6 +413,7 @@ func (h *Handler) retryFailedJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"enqueued":    enqueued,
 		"unavailable": unavailable,
+		"canceled":    canceled,
 	})
 }
 
@@ -490,6 +511,8 @@ func (h *Handler) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge non-nil fields from the request into the existing stored config.
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
 	existing := h.store.Get()
 	updated := mergeConfigUpdate(existing, req)
 	if req.OpenAITemperature != nil {
@@ -1294,6 +1317,10 @@ func (h *Handler) clearJobs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]string{"job_ids": h.registry.ClearCompleted()})
 }
 
+func (h *Handler) cancelAllJobs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string][]job.Job{"jobs": h.registry.CancelAll()})
+}
+
 // --- SSE ---
 
 func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
@@ -1353,9 +1380,15 @@ func (h *Handler) effectiveConfig() *config.Config {
 }
 
 // reloadClients rebuilds the Firefly client, history cache, and pipeline from
-// the current effective config. Safe to call concurrently.
+// the current effective config and applies the saved concurrency limits.
 func (h *Handler) reloadClients() error {
 	cfg := h.effectiveConfig()
+	if h.webhookPool != nil && cfg.WorkerConcurrency > 0 {
+		h.webhookPool.SetConcurrency(cfg.WorkerConcurrency)
+	}
+	if h.batchPool != nil && cfg.BatchConcurrency > 0 {
+		h.batchPool.SetConcurrency(cfg.BatchConcurrency)
+	}
 
 	if cfg.FireflyURL == "" || cfg.FireflyToken == "" {
 		h.mu.Lock()

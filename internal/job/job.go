@@ -9,6 +9,7 @@ const (
 	StatusInProgress Status = "in_progress"
 	StatusFinished   Status = "finished"
 	StatusFailed     Status = "failed"
+	StatusCanceled   Status = "canceled"
 )
 
 type Job struct {

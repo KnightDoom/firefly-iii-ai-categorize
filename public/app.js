@@ -10,6 +10,7 @@ $(document).on('expanded.pushMenu', function () {
 var jobs = {};
 var clearedJobIDs = new Set();
 var clearingJobs = false;
+var cancelingJobs = false;
 var txnPage = 1, txnTotalPages = 1, txnTotal = 0;
 var selectedTxns = new Set();
 var cachedCategories = null; // {html, data} — rendered cache for instant display
@@ -94,11 +95,14 @@ function connectSSE() {
             renderJobTable();
         } else if (data.type === 'cleared') {
             removeClearedJobs(data.job_ids);
+        } else if (data.type === 'canceled') {
+            applyCanceledJobs(data.jobs);
         } else if (data.type === 'created' || data.type === 'updated') {
             var j = data.job;
             if (clearedJobIDs.has(j.id)) return;
             var previous = jobs[j.id];
             if (previous && (data.type === 'created' || Date.parse(previous.updated_at) > Date.parse(j.updated_at)
+                || previous.status === 'canceled'
                 || ((previous.status === 'finished' || previous.status === 'failed') && j.status === 'in_progress'))) return;
             jobs[j.id] = j;
             var row = document.querySelector('tr[data-job="' + j.id + '"]');
@@ -293,6 +297,7 @@ function jobLabel(j) {
     if (j.status === 'queued') return {cls: 'label-default', txt: 'Queued'};
     if (j.status === 'in_progress') return {cls: 'label-info', txt: 'Running'};
     if (j.status === 'failed') return {cls: 'label-danger', txt: 'Failed'};
+    if (j.status === 'canceled') return {cls: 'label-default', txt: 'Canceled'};
     if (j.outcome === 'SKIPPED') return {cls: 'label-default', txt: 'Skipped'};
     if (j.outcome === 'CLASSIFIED') return {cls: 'label-success', txt: 'Classified'};
     if (j.outcome === 'ASSUMED') return {cls: 'label-warning', txt: 'Assumed'};
@@ -308,8 +313,11 @@ function updateStats() {
     $('#stat-assumed').text(vals.filter(function (j) {return j.outcome === 'ASSUMED';}).length);
     $('#stat-review').text(vals.filter(function (j) {return j.outcome === 'NEEDS_REVIEW';}).length);
     $('#stat-failed').text(vals.filter(function (j) {return j.status === 'failed';}).length);
+    $('#cancel-jobs-btn').prop('disabled', cancelingJobs || !vals.some(function (j) {
+        return j.status === 'queued' || j.status === 'in_progress';
+    }));
     $('#clear-jobs-btn').prop('disabled', clearingJobs || !vals.some(function (j) {
-        return j.status === 'finished' || j.status === 'failed';
+        return j.status === 'finished' || j.status === 'failed' || j.status === 'canceled';
     }));
     var running = vals.filter(function (j) {return j.status === 'in_progress';}).length;
     $('#jobs-running-badge').toggle(running > 0).text(running);
@@ -328,7 +336,7 @@ function removeClearedJobs(ids) {
 }
 
 function clearJobs() {
-    showModal('Clear Jobs', 'Clear finished and failed jobs from the list? Queued and running jobs will stay.', async function () {
+    showModal('Clear Jobs', 'Clear finished, failed, and canceled jobs from the list?', async function () {
         var status = document.getElementById('clear-jobs-status');
         clearingJobs = true;
         updateStats();
@@ -351,6 +359,40 @@ function clearJobs() {
     });
 }
 
+function applyCanceledJobs(canceled) {
+    var changed = false;
+    canceled.forEach(function (j) {
+        if (clearedJobIDs.has(j.id) || (jobs[j.id] && jobs[j.id].status === 'canceled')) return;
+        jobs[j.id] = j;
+        changed = true;
+    });
+    if (changed) renderJobTable();
+}
+
+function cancelAllJobs() {
+    showModal('Cancel all jobs', 'Cancel all queued and running classification jobs?', async function () {
+        var status = document.getElementById('cancel-jobs-status');
+        cancelingJobs = true;
+        updateStats();
+        status.className = 'text-muted';
+        status.textContent = '';
+        try {
+            var res = await fetch('/jobs/cancel-all', {method: 'POST'});
+            if (!res.ok) throw new Error((await res.text()).trim());
+            var result = await res.json();
+            applyCanceledJobs(result.jobs);
+            var count = result.jobs.length;
+            status.textContent = count ? 'Canceled ' + count + (count === 1 ? ' job.' : ' jobs.') : 'No active jobs to cancel.';
+        } catch (e) {
+            status.className = 'text-danger';
+            status.textContent = 'Could not cancel jobs. ' + e.message;
+        } finally {
+            cancelingJobs = false;
+            updateStats();
+        }
+    });
+}
+
 // ─── Retry failed job ──────────────────────────────────────────────────────
 async function retryFailedJobs(btn) {
     var status = document.getElementById('retry-failed-status');
@@ -364,7 +406,9 @@ async function retryFailedJobs(btn) {
         if (!res.ok) throw new Error((await res.text()).trim());
         var result = await res.json();
         var queued = result.enqueued === 1 ? 'Queued 1 retry.' : 'Queued ' + result.enqueued + ' retries.';
-        if (result.unavailable) {
+        if (result.canceled) {
+            status.textContent = 'Retry submission canceled.';
+        } else if (result.unavailable) {
             status.className = 'text-warning';
             status.textContent = queued + ' Could not load ' + result.unavailable + ' from Firefly.';
         } else {
@@ -391,6 +435,7 @@ async function retryJob(jobId, transactionId, btn) {
         if (res.status === 503) throw new Error('Not configured — check Settings.');
         if (!res.ok) throw new Error(await res.text());
         var result = await res.json();
+        if (result.canceled) throw new Error('Retry submission canceled.');
         if (result.already_queued) throw new Error('This transaction already has a job running or queued.');
         // New job will appear at the top via SSE; collapse the failed job's detail row.
         toggleDetail(jobId);
@@ -766,6 +811,10 @@ async function recategorizeSelected(mode) {
                 });
                 if (!res.ok) throw new Error((await res.text()).trim());
                 var d = await res.json();
+                if (d.canceled) {
+                    txnFlash('Job submission canceled.', 'warning');
+                    return;
+                }
                 var queued = d.enqueued + ' job(s) queued.';
                 if (d.already_queued) queued += ' ' + d.already_queued + ' transaction(s) already submitted.';
                 txnFlash('<i class="fa fa-check"></i> ' + queued + ' Switch to Jobs to monitor progress.', 'success');

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 )
@@ -18,38 +19,82 @@ type Task struct {
 type Pool struct {
 	tasks       chan Task
 	concurrency int
-	wg          sync.WaitGroup
+	changed     *sync.Cond
+	active      int
+	started     bool
+	closed      bool
 }
 
 func NewPool(concurrency, queueSize int) *Pool {
 	return &Pool{
 		tasks:       make(chan Task, queueSize),
 		concurrency: concurrency,
+		changed:     sync.NewCond(&sync.Mutex{}),
 	}
 }
 
 func (p *Pool) Start() {
-	for i := 0; i < p.concurrency; i++ {
-		p.wg.Add(1)
-		go p.run()
+	p.changed.L.Lock()
+	defer p.changed.L.Unlock()
+	if !p.closed {
+		p.started = true
+		p.dispatch()
 	}
 }
 
+// SetConcurrency changes the limit for new work. Running tasks finish normally.
+func (p *Pool) SetConcurrency(concurrency int) {
+	p.changed.L.Lock()
+	defer p.changed.L.Unlock()
+	p.concurrency = max(concurrency, 1)
+	p.dispatch()
+}
+
 func (p *Pool) Submit(t Task) {
-	p.tasks <- t
+	p.changed.L.Lock()
+	defer p.changed.L.Unlock()
+	for !p.closed {
+		if p.started && p.active < p.concurrency {
+			p.start(t)
+			return
+		}
+		select {
+		case p.tasks <- t:
+			return
+		default:
+			p.changed.Wait()
+		}
+	}
 }
 
 // Shutdown stops accepting new tasks and waits for all queued tasks to finish.
 func (p *Pool) Shutdown() {
-	close(p.tasks)
-	p.wg.Wait()
+	p.changed.L.Lock()
+	defer p.changed.L.Unlock()
+	p.closed = true
+	p.changed.Broadcast()
+	for p.active > 0 {
+		p.changed.Wait()
+	}
 }
 
-func (p *Pool) run() {
-	defer p.wg.Done()
-	for task := range p.tasks {
-		if err := task.Execute(context.Background()); err != nil {
+// dispatch starts the oldest queued tasks first. The caller holds the pool lock.
+func (p *Pool) dispatch() {
+	for p.started && p.active < p.concurrency && len(p.tasks) > 0 {
+		p.start(<-p.tasks)
+	}
+	p.changed.Broadcast()
+}
+
+func (p *Pool) start(task Task) {
+	p.active++
+	go func() {
+		if err := task.Execute(context.Background()); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("task failed", "job_id", task.JobID, "error", err)
 		}
-	}
+		p.changed.L.Lock()
+		defer p.changed.L.Unlock()
+		p.active--
+		p.dispatch()
+	}()
 }

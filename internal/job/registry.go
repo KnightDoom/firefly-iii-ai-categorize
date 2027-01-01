@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -9,17 +10,20 @@ import (
 
 // Event reports changes to the Jobs feed to SSE subscribers.
 type Event struct {
-	Type   string   `json:"type"` // "created" | "updated" | "cleared"
+	Type   string   `json:"type"` // "created" | "updated" | "cleared" | "canceled"
 	Job    *Job     `json:"job,omitempty"`
 	JobIDs []string `json:"job_ids,omitempty"`
+	Jobs   []Job    `json:"jobs,omitempty"`
 }
 
 // Registry is a thread-safe in-memory store for Jobs with pub/sub support.
 type Registry struct {
-	mu       sync.RWMutex
-	jobs     map[string]Job
-	latest   map[transactionKey]string
-	webhooks map[transactionKey]string
+	mu         sync.RWMutex
+	jobs       map[string]Job
+	latest     map[transactionKey]string
+	webhooks   map[transactionKey]string
+	running    map[string]context.CancelFunc
+	canceledAt time.Time
 
 	subMu       sync.Mutex
 	subscribers []chan Event
@@ -45,6 +49,7 @@ type Request struct {
 func NewRegistry() *Registry {
 	return &Registry{
 		jobs: make(map[string]Job), latest: make(map[transactionKey]string), webhooks: make(map[transactionKey]string),
+		running: make(map[string]context.CancelFunc),
 	}
 }
 
@@ -57,9 +62,13 @@ func (r *Registry) WebhookJobID(instance, transactionID string) string {
 
 // Enqueue gives each transaction at most one active job. Repeated webhook
 // deliveries reuse their original attempt, while explicit retries can run again.
+// A submission interrupted by CancelAll returns an empty job.
 func (r *Registry) Enqueue(req Request) (Job, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !req.SubmittedAt.IsZero() && !req.SubmittedAt.After(r.canceledAt) {
+		return Job{}, false
+	}
 	key := transactionKey{req.Instance, req.TransactionID}
 	previous, exists := r.jobs[r.latest[key]]
 	if req.RetryOf != "" && (previous.ID != req.RetryOf || !previous.canRetryInBulk()) {
@@ -115,8 +124,46 @@ func (r *Registry) FailedForRetry(instance string) []Job {
 	return failed
 }
 
-func (r *Registry) SetInProgress(id string) {
-	r.update(id, func(j *Job) { j.Status = StatusInProgress })
+// Start runs a queued job with a context that CancelAll can stop.
+func (r *Registry) Start(ctx context.Context, id string) (context.Context, context.CancelFunc, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j, ok := r.jobs[id]
+	if !ok || j.Status != StatusQueued {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r.running[id] = cancel
+	j.Status = StatusInProgress
+	j.UpdatedAt = time.Now()
+	r.jobs[id] = j
+	r.publish(Event{Type: "updated", Job: &j})
+	return ctx, cancel, true
+}
+
+// CancelAll stops running jobs and marks queued jobs so they cannot start.
+func (r *Registry) CancelAll() []Job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.canceledAt = time.Now()
+	canceled := make([]Job, 0)
+	for id, j := range r.jobs {
+		if j.Status != StatusQueued && j.Status != StatusInProgress {
+			continue
+		}
+		if cancel := r.running[id]; cancel != nil {
+			cancel()
+			delete(r.running, id)
+		}
+		j.Status = StatusCanceled
+		j.UpdatedAt = r.canceledAt
+		r.jobs[id] = j
+		canceled = append(canceled, j)
+	}
+	if len(canceled) > 0 {
+		r.publish(Event{Type: "canceled", Jobs: canceled})
+	}
+	return canceled
 }
 
 func (r *Registry) SetFinished(id, outcome, category, reason, assumption, rawPrompt, rawResponse, destAccount, destAction string) {
@@ -162,14 +209,14 @@ func (r *Registry) List() []*Job {
 	return jobs
 }
 
-// ClearCompleted removes finished and failed jobs from the feed. Their
+// ClearCompleted removes terminal jobs from the feed. Their
 // records still support retry eligibility, webhook deduplication and batch lookups.
 func (r *Registry) ClearCompleted() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ids := make([]string, 0)
 	for id, j := range r.jobs {
-		if j.cleared || (j.Status != StatusFinished && j.Status != StatusFailed) {
+		if j.cleared || (j.Status != StatusFinished && j.Status != StatusFailed && j.Status != StatusCanceled) {
 			continue
 		}
 		j.cleared = true
@@ -220,10 +267,11 @@ func (r *Registry) update(id string, fn func(*Job)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	j, ok := r.jobs[id]
-	if !ok {
+	if !ok || j.Status == StatusCanceled {
 		return
 	}
 	fn(&j)
+	delete(r.running, id)
 	j.UpdatedAt = time.Now()
 	r.jobs[id] = j
 	if !j.cleared {

@@ -100,7 +100,11 @@ func (p *Pipeline) Run(ctx context.Context, j *job.Job, txn firefly.Transaction)
 // over which parts (category classification vs destination matching) are active.
 // txn contains the splits observed when the job was queued.
 func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.Transaction, opts RunOptions) error {
-	p.registry.SetInProgress(j.ID)
+	ctx, cancel, started := p.registry.Start(ctx, j.ID)
+	if !started {
+		return nil
+	}
+	defer cancel()
 	transactionID := txn.ID
 	slog.DebugContext(ctx, "classification job started", "job_id", j.ID, "transaction_id", transactionID,
 		"classify_category", opts.ClassifyCategory, "match_destination", opts.MatchDestination)
@@ -314,8 +318,10 @@ func (p *Pipeline) RunWithOptions(ctx context.Context, j *job.Job, txn firefly.T
 }
 
 func (p *Pipeline) failJob(ctx context.Context, j *job.Job, txn firefly.Transaction, cause error) {
-	if err := p.firefly.MarkClassificationFailed(ctx, txn); err != nil {
-		slog.WarnContext(ctx, "could not tag failed transaction", "transaction_id", txn.ID, "error", err)
+	if ctx.Err() == nil {
+		if err := p.firefly.MarkClassificationFailed(ctx, txn); err != nil {
+			slog.WarnContext(ctx, "could not tag failed transaction", "transaction_id", txn.ID, "error", err)
+		}
 	}
 	p.registry.SetFailed(j.ID, cause.Error())
 }
